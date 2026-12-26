@@ -21,6 +21,8 @@ namespace net
 
         static bool LoadDarkThemeFromPicoConfig();
         static bool ReadOptionalWifiConfig(std::string& outSsid, std::string& outPass);
+        static bool SaveWifiConfig(const std::string& ssid, const std::string& pass);
+        static bool LoadNdsIcon(const std::string& fullNdsPath, uint8_t outTiles[512], uint16_t outPal[16]);
 
         static std::map<std::string, std::string> LoadInstalledVersions();
         static void SaveInstalledVersions(const std::map<std::string, std::string>& versions);

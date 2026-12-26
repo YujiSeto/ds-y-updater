@@ -10,12 +10,13 @@
 
 namespace net
 {
-    constexpr const char* kUpdaterSelfVersion = "v1.1.0";
+    constexpr const char* kUpdaterSelfVersion = "v1.2.0";
     constexpr const char* kManifestUrl = "https://yujiseto.github.io/ds-y-launcher/updates.json";
 
     struct UpdatePackage
     {
         std::string id;
+        std::string shortName;
         std::string name;
         std::string desc;
         std::string latestVersion;
@@ -26,6 +27,9 @@ namespace net
         uint32_t installedSize = 0;
         bool installed = false;
         bool hasUpdate = false;
+        bool hasIcon = false;
+        uint8_t iconTiles[512] = {};
+        uint16_t iconPal[16] = {};
     };
 
     inline std::vector<UpdatePackage> DefaultPackages()
@@ -33,48 +37,53 @@ namespace net
         return {
             {
                 "launcher",
+                "Launcher",
                 "DS Y Launcher",
                 "Minimalist DS Dark/Light menu for DSpico",
                 "", "",
                 "/_picoboot.nds",
                 "https://github.com/YujiSeto/ds-y-launcher/releases/latest/download/_picoboot.nds",
-                0, 0, false, false
+                0, 0, false, false, false, {}, {}
             },
             {
                 "checkpoint",
+                "Checkpoint",
                 "DS Y Checkpoint",
                 "Save Manager, MKDS Editor & Value Search",
                 "", "",
                 "/_pico/tools/DSYCheckpoint.nds",
                 "https://github.com/YujiSeto/ds-y-checkpoint/releases/latest/download/DSYCheckpoint.nds",
-                0, 0, false, false
+                0, 0, false, false, false, {}, {}
             },
             {
                 "updater",
+                "Updater",
                 "DS Y Updater",
                 "OTA GitHub Updater & Browser Wi-Fi Drop",
                 "", kUpdaterSelfVersion,
                 "/_pico/tools/DSYUpdater.nds",
                 "https://github.com/YujiSeto/ds-y-updater/releases/latest/download/DSYUpdater.nds",
-                0, 0, true, false
+                0, 0, true, false, false, {}, {}
             },
             {
                 "pktool",
+                "PKTool",
                 "PKTool (Pokemon)",
                 "Gen 1-5 Save Editor, Legality & SD Bank",
                 "", "",
                 "/_pico/tools/PKTool.nds",
                 "https://github.com/pioacosta/PKTool/releases/latest/download/PKTool.nds",
-                0, 0, false, false
+                0, 0, false, false, false, {}, {}
             },
             {
                 "boxart",
+                "Boxart",
                 "TwilightBoxart",
                 "Wi-Fi Nintendo DS Game Cover Downloader",
                 "", "",
                 "/_pico/tools/TwilightBoxart.nds",
                 "https://github.com/KirovAir/TwilightBoxart/releases/latest/download/TwilightBoxart.nds",
-                0, 0, false, false
+                0, 0, false, false, false, {}, {}
             }
         };
     }
@@ -349,6 +358,7 @@ namespace net
             }
 
             if (!name.empty()) target->name = name;
+            if (target->shortName.empty()) target->shortName = !name.empty() ? name : id;
             if (!desc.empty()) target->desc = desc;
             target->latestVersion = ver;
             target->destRelPath = cleanDest;

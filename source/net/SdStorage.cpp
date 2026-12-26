@@ -182,6 +182,45 @@ namespace net
         return !outSsid.empty();
     }
 
+    bool SdStorage::SaveWifiConfig(const std::string& ssid, const std::string& pass)
+    {
+        if (ssid.empty()) return false;
+        std::string path = ResolvePath("/_pico/wifi.txt");
+        EnsureParentDirs(path);
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return false;
+        std::fprintf(f, "SSID=%s\nPASS=%s\n", ssid.c_str(), pass.c_str());
+        std::fflush(f);
+        std::fclose(f);
+        return true;
+    }
+
+    bool SdStorage::LoadNdsIcon(const std::string& fullNdsPath, uint8_t outTiles[512], uint16_t outPal[16])
+    {
+        FILE* f = std::fopen(fullNdsPath.c_str(), "rb");
+        if (!f) return false;
+        uint8_t offBuf[4] = {};
+        bool ok = false;
+        if (std::fseek(f, 0x68, SEEK_SET) == 0 && std::fread(offBuf, 1, 4, f) == 4)
+        {
+            uint32_t bannerOff = static_cast<uint32_t>(offBuf[0]) |
+                                 (static_cast<uint32_t>(offBuf[1]) << 8) |
+                                 (static_cast<uint32_t>(offBuf[2]) << 16) |
+                                 (static_cast<uint32_t>(offBuf[3]) << 24);
+            if (bannerOff >= 0x200)
+            {
+                if (std::fseek(f, static_cast<long>(bannerOff + 0x20), SEEK_SET) == 0 &&
+                    std::fread(outTiles, 1, 512, f) == 512 &&
+                    std::fread(outPal, 1, 32, f) == 32)
+                {
+                    ok = true;
+                }
+            }
+        }
+        std::fclose(f);
+        return ok;
+    }
+
     std::map<std::string, std::string> SdStorage::LoadInstalledVersions()
     {
         std::map<std::string, std::string> map;
@@ -235,6 +274,15 @@ namespace net
             uint32_t sz = 0;
             p.installed = FileExists(full, &sz);
             p.installedSize = p.installed ? sz : 0;
+
+            if (p.installed && !p.hasIcon && EndsWithNoCase(p.destRelPath, ".nds"))
+            {
+                p.hasIcon = LoadNdsIcon(full, p.iconTiles, p.iconPal);
+            }
+            else if (!p.installed)
+            {
+                p.hasIcon = false;
+            }
 
             if (p.id == "updater")
             {

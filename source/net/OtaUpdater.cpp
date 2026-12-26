@@ -310,6 +310,10 @@ namespace net
         pkg.installed = true;
         pkg.installedSize = static_cast<uint32_t>(wctx.written);
         pkg.hasUpdate = false;
+        if (EndsWithNoCase(pkg.destRelPath, ".nds"))
+        {
+            pkg.hasIcon = SdStorage::LoadNdsIcon(destPath, pkg.iconTiles, pkg.iconPal);
+        }
         return true;
     }
 }

@@ -12,7 +12,8 @@ Update your entire DSpico software suite directly on the console over Wi-Fi — 
 
 ## Features
 
-- **Native DSi WPA2 Wi-Fi (`dswifi` + `libcurl` + `mbedTLS`):** Automatically uses the WPA2 Wi-Fi network saved in your **New 3DS / 3DS / DSi** System Settings (optional custom credentials supported via `/_pico/wifi.txt`).
+- **Native DSi WPA2 Wi-Fi + Built-in Wi-Fi Setup (`dswifi` + `libcurl` + `mbedTLS`):** Auto-connects via your 3DS/DSi System Settings or `/_pico/wifi.txt`, AND includes an **in-app 2.4GHz Wi-Fi Scanner + Touch QWERTY Keyboard** so you can pick your network and save its password directly on the console!
+- **Real 32×32 Tool Icons (3×2 Grid):** Reads the real banner icon straight from every installed `.nds` tool (`_picoboot.nds`, `DSYCheckpoint.nds`, `DSYUpdater.nds`, `PKTool.nds`, `TwilightBoxart.nds`) alongside a dedicated **Wi-Fi Setup** tile.
 - **1-Tap GitHub Releases OTA Updates:**
   - **DS Y Launcher** (`/_picoboot.nds`)
   - **DS Y Checkpoint** (`/_pico/tools/DSYCheckpoint.nds`)
