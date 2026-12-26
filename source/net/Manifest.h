@@ -10,7 +10,7 @@
 
 namespace net
 {
-    constexpr const char* kUpdaterSelfVersion = "v1.5.1";
+    constexpr const char* kUpdaterSelfVersion = "v1.5.2";
     constexpr const char* kManifestUrl = "https://yujiseto.github.io/ds-y-launcher/updates.json";
 
     struct UpdatePackage

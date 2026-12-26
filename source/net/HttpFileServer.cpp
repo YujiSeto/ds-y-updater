@@ -73,8 +73,15 @@ async function go(d){
     const fp=(dir==='/'?'':dir)+'/'+e.name;
     const esc=fp.replace(/'/g,"\\'").replace(/"/g,'&quot;');
     const nm=e.name.replace(/</g,'&lt;');
-    if(e.dir)h+=`<div class="row"><span class="nm dir" onclick="go('${esc}')">📁 ${nm}</span><span class="sz">DIR</span></div>`;
-    else h+=`<div class="row"><span class="nm">📄 ${nm}</span><span class="sz">${fmt(e.size)}</span><div class="act"><a class="btn dl" href="/api/download?path=${encodeURIComponent(fp)}">Get</a><button class="del" onclick="rm('${esc}')">Del</button></div></div>`;
+    const lo=fp.toLowerCase();
+    if(e.dir){
+      const prot=lo==='/roms'||lo==='/_pico'||lo==='/_pico/tools';
+      h+=`<div class="row"><span class="nm dir" onclick="go('${esc}')">📁 ${nm}</span><span class="sz">DIR</span><div class="act">${prot?'':`<button class="del" onclick="rm('${esc}',true)">Del</button>`}</div></div>`;
+    }
+    else{
+      const fprot=lo==='/_picoboot.nds';
+      h+=`<div class="row"><span class="nm">📄 ${nm}</span><span class="sz">${fmt(e.size)}</span><div class="act"><a class="btn dl" href="/api/download?path=${encodeURIComponent(fp)}">Get</a>${fprot?'':`<button class="del" onclick="rm('${esc}',false)">Del</button>`}</div></div>`;
+    }
   }
   $('list').innerHTML=h;
 }
@@ -92,7 +99,14 @@ async function upFiles(files){
   }
   $('st').textContent='Upload complete!';setTimeout(()=>{$('pb').style.display='none';},1200);go(dir);
 }
-async function rm(p){if(!confirm('Delete '+p+'?'))return;await fetch('/api/delete?path='+encodeURIComponent(p),{method:'POST'});go(dir);}
+async function rm(p,isDir){
+  const msg=isDir?('Delete folder '+p+' and ALL files inside?'):('Delete '+p+'?');
+  if(!confirm(msg))return;
+  $('st').textContent='Deleting '+p+'...';
+  const r=await fetch('/api/delete?path='+encodeURIComponent(p),{method:'POST'});
+  if(!r.ok){$('st').textContent='Delete blocked or failed: '+p;}else{$('st').textContent='Deleted '+p;}
+  go(dir);
+}
 async function mk(){const n=prompt('New folder name:');if(!n)return;const p=(dir==='/'?'':dir)+'/'+n.trim();await fetch('/api/mkdir?path='+encodeURIComponent(p),{method:'POST'});go(dir);}
 $('fi').onchange=e=>{if(e.target.files.length)upFiles(e.target.files);e.target.value='';};
 const dr=$('drop');dr.ondragover=e=>{e.preventDefault();dr.classList.add('over');};
@@ -146,6 +160,55 @@ go('/roms');
             int r = select(fd + 1, &rset, nullptr, nullptr, &tv);
             if (r <= 0) return r;
             return recv(fd, buf, len, 0);
+        }
+        bool IsProtectedPath(const std::string& clean)
+        {
+            std::string lo = clean;
+            for (char& c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return lo == "/" || lo == "/roms" || lo == "/_pico" || lo == "/_pico/tools" || lo == "/_picoboot.nds";
+        }
+
+        // Safely removes a file or directory tree without holding nested DIR handles open on libfat
+        bool RemoveRecursive(const std::string& fullPath, int depth)
+        {
+            if (depth > 8) return false;
+            struct stat st{};
+            if (stat(fullPath.c_str(), &st) != 0) return false;
+
+            if (!S_ISDIR(st.st_mode))
+            {
+                cothread_yield();
+                return unlink(fullPath.c_str()) == 0;
+            }
+
+            std::vector<std::string> subDirs;
+            std::vector<std::string> files;
+            DIR* d = opendir(fullPath.c_str());
+            if (!d) return false;
+            while (dirent* ent = readdir(d))
+            {
+                const char* n = ent->d_name;
+                if (std::strcmp(n, ".") == 0 || std::strcmp(n, "..") == 0) continue;
+                std::string child = (fullPath.back() == '/') ? (fullPath + n) : (fullPath + "/" + n);
+                struct stat cst{};
+                if (stat(child.c_str(), &cst) == 0 && S_ISDIR(cst.st_mode))
+                    subDirs.push_back(child);
+                else
+                    files.push_back(child);
+            }
+            closedir(d);
+
+            for (const auto& f : files)
+            {
+                cothread_yield();
+                if (unlink(f.c_str()) != 0) return false;
+            }
+            for (const auto& sub : subDirs)
+            {
+                if (!RemoveRecursive(sub, depth + 1)) return false;
+            }
+            cothread_yield();
+            return rmdir(fullPath.c_str()) == 0;
         }
     }
 
@@ -589,8 +652,13 @@ go('/roms');
             SendTextResponse(fd, 400, "Bad Request", "text/plain", "Bad path");
             return;
         }
+        if (IsProtectedPath(clean))
+        {
+            SendTextResponse(fd, 403, "Forbidden", "application/json", "{\"ok\":false,\"error\":\"protected\"}");
+            return;
+        }
         std::string full = SdStorage::ResolvePath(clean);
-        if (unlink(full.c_str()) == 0)
+        if (RemoveRecursive(full, 0))
         {
             _lastEvent = "Deleted " + clean;
             SendTextResponse(fd, 200, "OK", "application/json", "{\"ok\":true}");
