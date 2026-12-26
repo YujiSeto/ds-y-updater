@@ -82,7 +82,7 @@ namespace net
                 "Wi-Fi Nintendo DS Game Cover Downloader",
                 "", "",
                 "/_pico/tools/TwilightBoxart.nds",
-                "https://github.com/KirovAir/TwilightBoxart/releases/latest/download/TwilightBoxart.nds",
+                "https://github.com/KirovAir/TwilightBoxart/releases/latest/download/TwilightBoxart-DS-DSi.nds",
                 0, 0, false, false, false, {}, {}
             }
         };
