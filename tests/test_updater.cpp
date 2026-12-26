@@ -45,7 +45,7 @@ int main()
     assert(pkgs[0].id == "launcher" && pkgs[0].latestVersion == "v2.1.2");
     assert(pkgs[1].id == "checkpoint" && pkgs[1].latestVersion == "v1.1.1");
     assert(pkgs[2].id == "updater");
-    assert(pkgs[3].id == "pklab" && pkgs[3].latestVersion == "v1.0.0");
+    assert(pkgs[3].id == "pklab" && pkgs[3].latestVersion == "v1.0.1");
 
     // 4. Test real NDS Header CRC-16 validator on compiled DSYCheckpoint.nds
     std::string err;

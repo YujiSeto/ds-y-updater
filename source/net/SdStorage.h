@@ -7,6 +7,13 @@
 
 namespace net
 {
+    struct SdEntry
+    {
+        std::string name;
+        uint64_t size = 0;
+        bool isDir = false;
+    };
+
     class SdStorage
     {
     public:
@@ -18,6 +25,11 @@ namespace net
         static bool FileExists(const std::string& path, uint32_t* outSize = nullptr);
         static void EnsureDir(const std::string& dirPath);
         static void EnsureParentDirs(const std::string& fullFilePath);
+
+        static bool IsProtectedPath(const std::string& cleanRelPath);
+        static bool RemoveRecursive(const std::string& fullPath, int depth = 0);
+        static std::vector<SdEntry> ListDirectory(const std::string& cleanRelDir);
+        static bool GetFreeSpace(uint64_t& outFreeBytes, uint64_t& outTotalBytes);
 
         static bool LoadDarkThemeFromPicoConfig();
         static std::string LoadGamesFolderFromPicoConfig();

@@ -21,7 +21,8 @@ Update your DSpico suite, download game box art, and transfer ROMs/saves over Wi
   - **DS Y PKLab** (`/_pico/tools/DSYPKLab.nds`)
   - Streams to `.tmp`, verifies official Nintendo DS **Header CRC-16** and ARM9/ARM7 section bounds before replacing the file, and supports instant **`B`** cancel.
 - **Built-in DS Box Art Cover Downloader (Non-Blocking Async Scan):** Scans `/roms` in a background worker thread without freezing, matches every game by its 4-char retail **GameID** (works even on renamed or translated ROMs!), fetches art from **GameTDB** over a single persistent HTTPS Keep-Alive connection, and converts on-device using **256-color Median-Cut** into exact `128×96` 8bpp BMPs (`/_pico/covers/nds/<ID>.bmp`) with live thumbnail preview!
-- **Instant Browser Wi-Fi Drop (`http://dsy.local` + QR Code):** Tap **Wi-Fi Drop** or press **`R`** from the Hub to instantly start the embedded HTTP server + RFC 6762 mDNS (`http://dsy.local`) + scannable **QR Code** to upload/download ROMs and saves from your phone or computer — no FTP app required.
+- **Instant Browser Wi-Fi Drop (`http://dsy.local` + QR Code):** Tap **Wi-Fi Drop** or press **`R`** from the Hub to instantly start the embedded HTTP server + RFC 6762 mDNS (`http://dsy.local`) + scannable **QR Code** to upload, download, or safely delete files and folders from your phone or computer — no FTP app required.
+- **Built-in Offline SD Explorer (`START` → `Menu` → `SD Explorer`):** Browse folders and files directly on your console (works 100% offline without Wi-Fi!), check free microSD space, quick-jump (`Y`) between `/_pico/tools`, `/_pico`, `/roms`, and `/`, and safely delete obsolete files or folders (`X` with Cancel-by-default confirmation and system-path protection).
 - **Minimalist DS Dark / DS Light UI:** Matches **DS Y Launcher** and **DS Y Checkpoint** (auto-inherits your theme from `/_pico/config.json`).
 
 ---
@@ -48,7 +49,7 @@ Update your DSpico suite, download game box art, and transfer ROMs/saves over Wi
 | **L** | Instant jump straight into **DS Box Art Covers** |
 | **B** | Back to Hub · Cancel active scan or download safely · Close Menu |
 | **SELECT** | Toggle **DS Dark / DS Light** theme live |
-| **START** | Open / close **Menu** (Appearance, Wi-Fi Setup, Check Updates, Exit to Launcher) |
+| **START** | Open / close **Menu** (Appearance, **SD Explorer**, Wi-Fi Setup, Check Updates, Exit to Launcher) |
 
 ---
 

@@ -37,6 +37,7 @@ namespace
         Hub = 0,
         Covers,
         WifiDrop,
+        SdExplorer,
         WifiScan,
         WifiPassword
     };
@@ -100,6 +101,18 @@ namespace
         std::vector<RomCoverItem> coverItems;
         CoverProgress coverProg;
 
+        // Offline SD Explorer state
+        std::string expDir = "/_pico/tools";
+        std::vector<SdEntry> expEntries;
+        int expSel = 0;
+        int expScroll = 0;
+        int expJumpIdx = 0;
+        uint64_t expFreeBytes = 0;
+        uint64_t expTotalBytes = 0;
+        bool expHasSpace = false;
+        bool expConfirmOpen = false;
+        int expConfirmSel = 0; // 0 = Cancel (safe default), 1 = Delete
+
         // Toast banner
         std::string toastText;
         uint16_t toastColor = 0;
@@ -153,6 +166,26 @@ namespace
         if (id == "launcher")   return SpriteId::Launcher;
         if (id == "checkpoint") return SpriteId::Save;
         if (id == "updater")    return SpriteId::Cloud;
+        if (id == "pklab")      return SpriteId::Lab;
+        return SpriteId::Tool;
+    }
+
+    std::string ExplorerEntryRelPath(const AppState& app, int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(app.expEntries.size())) return "/";
+        const auto& e = app.expEntries[idx];
+        return (app.expDir == "/") ? ("/" + e.name) : (app.expDir + "/" + e.name);
+    }
+
+    SpriteId ExplorerEntrySprite(const SdEntry& e)
+    {
+        if (e.isDir) return SpriteId::Folder;
+        if (EndsWithNoCase(e.name, ".sav")) return SpriteId::Save;
+        if (e.name == "_picoboot.nds") return SpriteId::Launcher;
+        if (e.name.find("PKLab") != std::string::npos || e.name.find("PKTool") != std::string::npos)
+            return SpriteId::Lab;
+        if (e.name.find("Updater") != std::string::npos) return SpriteId::Cloud;
+        if (e.name.find("Checkpoint") != std::string::npos) return SpriteId::Save;
         return SpriteId::Tool;
     }
 
@@ -418,6 +451,72 @@ namespace
                                app.mode == ScreenMode::WifiScan ? "A: Select   Y: Rescan   B: Back"
                                                                 : "D-Pad+A: Type  Y:Shift  X:Del  START:OK",
                                t.textSubtle, 1);
+            return;
+        }
+
+        // Offline SD Explorer top screen
+        if (app.mode == ScreenMode::SdExplorer)
+        {
+            c.DrawRoundedRect(10, 24, 236, 24, 6, t.card, t.sky);
+            c.BlitSprite16(16, 28, SpriteId::Folder, t);
+            c.DrawTextClipped(36, 32, 130, app.expDir.c_str(), t.text, 1);
+            if (app.expHasSpace)
+            {
+                std::string sp = "Free: " + FormatBytes(app.expFreeBytes);
+                c.DrawTextRight(240, 32, sp.c_str(), t.emerald, 1);
+            }
+            else
+            {
+                c.DrawTextRight(240, 32, SdStorage::GetDrivePrefix().c_str(), t.textSubtle, 1);
+            }
+
+            c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, t.cardBorder);
+            if (app.expEntries.empty())
+            {
+                c.BlitSprite16(120, 80, SpriteId::Folder, t);
+                c.DrawTextCentered(128, 104, "Folder is empty", t.textMuted, 1);
+                c.DrawTextCentered(128, 120, "Press Y to jump or B to go up", t.textSubtle, 1);
+            }
+            else if (app.expSel < static_cast<int>(app.expEntries.size()))
+            {
+                const auto& e = app.expEntries[app.expSel];
+                std::string rel = ExplorerEntryRelPath(app, app.expSel);
+                bool prot = SdStorage::IsProtectedPath(rel);
+
+                c.DrawRoundedRect(18, 62, 40, 40, 7, t.statusBar, prot ? t.gold : t.cardBorder);
+                c.BlitSprite16(30, 74, ExplorerEntrySprite(e), t);
+
+                c.DrawTextClipped(66, 65, 172, e.name.c_str(), t.text, 1);
+                std::string kindLine = e.isDir ? "Folder (recursive delete supported)"
+                                               : ("File  |  " + FormatBytes(e.size));
+                c.DrawTextClipped(66, 79, 172, kindLine.c_str(), t.textMuted, 1);
+                c.DrawText(66, 93, prot ? "Protected System Path" : "Safe to Delete (X)",
+                           prot ? t.gold : t.sky, 1);
+
+                c.DrawHLine(18, 108, 220, t.cardBorder);
+                c.DrawText(20, 116, "Path:", t.textSubtle, 1);
+                c.DrawTextClipped(56, 116, 180, rel.c_str(), t.textMuted, 1);
+
+                char cntLine[48];
+                std::snprintf(cntLine, sizeof(cntLine), "Item %d of %d   |   Drive: %s/",
+                              app.expSel + 1, static_cast<int>(app.expEntries.size()),
+                              SdStorage::GetDrivePrefix().c_str());
+                c.DrawTextClipped(20, 132, 218, cntLine, t.textSubtle, 1);
+                c.DrawTextClipped(20, 148, 218,
+                                  prot ? "Cannot delete /, /roms, /_pico, tools or _picoboot"
+                                       : "Works 100% offline — Y jumps between key folders",
+                                  t.textSubtle, 1);
+            }
+
+            c.DrawTextCentered(128, 179, "A: Open   X: Delete   Y: Jump   B: Up/Back", t.textSubtle, 1);
+
+            if (app.toastTimer > 0 && !app.toastText.empty())
+            {
+                int tw = std::min(238, c.MeasureText(app.toastText.c_str()) + 22);
+                int tx = (kScreenW - tw) / 2;
+                c.DrawRoundedRect(tx, 162, tw, 22, 6, t.statusBar, app.toastColor);
+                c.DrawTextCentered(128, 169, app.toastText.c_str(), app.toastColor, 1);
+            }
             return;
         }
 
@@ -720,33 +819,36 @@ namespace
     // -------------------------------------------------------------------------
     void DrawMenuOverlay(Canvas& c, const AppState& app, const ThemePalette& t)
     {
-        c.DrawRoundedRect(18, 26, 220, 142, 10, t.statusBar, t.cardBorderSelected);
-        c.DrawText(30, 36, "Menu", t.text, 1);
-        c.DrawTextRight(226, 36, "B: Close", t.textSubtle, 1);
-        c.DrawHLine(28, 49, 200, t.cardBorder);
+        c.DrawRoundedRect(18, 14, 220, 164, 10, t.statusBar, t.cardBorderSelected);
+        c.DrawText(30, 22, "Menu", t.text, 1);
+        c.DrawTextRight(226, 22, "B: Close", t.textSubtle, 1);
+        c.DrawHLine(28, 34, 200, t.cardBorder);
 
-        const char* labels[4] = {
+        const char* labels[5] = {
             "Appearance",
+            "SD Explorer",
             "Wi-Fi Setup",
             "Check Updates",
             "Exit to Launcher"
         };
-        const char* values[4] = {
+        const char* values[5] = {
             app.darkTheme ? "DS Dark" : "DS Light",
+            "Offline",
             "Scan AP",
             "Refresh",
             "Quit"
         };
 
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 5; ++i)
         {
-            int y = 56 + i * 26;
+            int y = 41 + i * 26;
             bool sel = (i == app.menuSel);
             c.DrawRoundedRect(28, y, 200, 22, 5, sel ? t.cardSelected : t.card,
                               sel ? t.cardBorderSelected : t.cardBorder);
-            uint16_t lcol = (i == 3) ? t.rose : t.text;
+            uint16_t lcol = (i == 4) ? t.rose : t.text;
+            uint16_t vcol = (i == 4) ? t.rose : (i == 1 ? t.sky : t.textMuted);
             c.DrawText(36, y + 7, labels[i], lcol, 1);
-            c.DrawTextRight(220, y + 7, values[i], i == 3 ? t.rose : t.textMuted, 1);
+            c.DrawTextRight(220, y + 7, values[i], vcol, 1);
         }
     }
 
@@ -998,6 +1100,90 @@ namespace
             c.DrawText(28, 143, "Matches GameID (works if renamed!)", t.textMuted, 1);
             c.DrawText(28, 156, "256-color Median-Cut BMP (106x96)", t.textMuted, 1);
             c.DrawText(28, 169, "Saved in /_pico/covers/nds/<ID>.bmp", t.textSubtle, 1);
+        }
+        else if (app.mode == ScreenMode::SdExplorer)
+        {
+            c.FillRect(0, 0, kScreenW, 24, t.statusBar);
+            c.DrawHLine(0, 24, kScreenW, t.cardBorder);
+            std::string hdr = "SD: " + app.expDir;
+            c.DrawTextClipped(8, 8, 180, hdr.c_str(), t.text, 1);
+            c.DrawRoundedRect(194, 4, 54, 16, 4, t.pill, t.cardBorder);
+            c.DrawTextCentered(221, 8, "B: Back", t.text, 1);
+
+            if (app.expEntries.empty())
+            {
+                c.DrawRoundedRect(20, 62, 216, 54, 8, t.card, t.cardBorder);
+                c.DrawTextCentered(128, 79, "Empty folder", t.text, 1);
+                c.DrawTextCentered(128, 95, "Tap Y: Jump or B: Back", t.textMuted, 1);
+            }
+            else
+            {
+                const int visible = 5;
+                int total = static_cast<int>(app.expEntries.size());
+                for (int i = 0; i < visible; ++i)
+                {
+                    int idx = app.expScroll + i;
+                    if (idx >= total) break;
+                    const auto& e = app.expEntries[idx];
+                    int y = 29 + i * 26;
+                    bool sel = (idx == app.expSel);
+                    c.DrawRoundedRect(8, y, 236, 23, 5, sel ? t.cardSelected : t.card,
+                                      sel ? t.cardBorderSelected : t.cardBorder);
+
+                    std::string label = e.isDir ? ("[" + e.name + "]") : e.name;
+                    c.DrawTextClipped(14, y + 8, 166, label.c_str(),
+                                      e.isDir ? t.sky : (sel ? t.text : t.textMuted), 1);
+
+                    std::string rightTxt = e.isDir ? "DIR" : FormatBytes(e.size);
+                    c.DrawTextRight(238, y + 8, rightTxt.c_str(), e.isDir ? t.sky : t.textSubtle, 1);
+                }
+
+                if (total > visible)
+                {
+                    int trackY = 29;
+                    int trackH = visible * 26 - 3;
+                    int thumbH = std::max(14, (trackH * visible) / total);
+                    int thumbY = trackY + ((trackH - thumbH) * app.expScroll) / std::max(1, total - visible);
+                    c.FillRect(248, trackY, 3, trackH, t.statusBar);
+                    c.FillRect(248, thumbY, 3, thumbH, t.sky);
+                }
+            }
+
+            // Bottom action bar
+            bool hasItem = !app.expEntries.empty() && app.expSel < static_cast<int>(app.expEntries.size());
+            bool isDirSel = hasItem && app.expEntries[app.expSel].isDir;
+            bool canDel = hasItem && !SdStorage::IsProtectedPath(ExplorerEntryRelPath(app, app.expSel));
+
+            c.DrawRoundedRect(8, 162, 74, 24, 6, isDirSel ? t.cardSelected : t.card,
+                              isDirSel ? t.cardBorderSelected : t.cardBorder);
+            c.DrawTextCentered(45, 170, isDirSel ? "A: Open" : "A: Up", isDirSel ? t.text : t.textSubtle, 1);
+
+            c.DrawRoundedRect(88, 162, 80, 24, 6, t.card, t.sky);
+            c.DrawTextCentered(128, 170, "Y: Jump", t.sky, 1);
+
+            c.DrawRoundedRect(174, 162, 74, 24, 6, t.card, canDel ? t.rose : t.cardBorder);
+            c.DrawTextCentered(211, 170, "X: Delete", canDel ? t.rose : t.textSubtle, 1);
+
+            // Safe Delete Confirmation Modal (defaults to Cancel!)
+            if (app.expConfirmOpen && hasItem)
+            {
+                const auto& e = app.expEntries[app.expSel];
+                std::string rel = ExplorerEntryRelPath(app, app.expSel);
+                c.DrawRoundedRect(16, 40, 224, 112, 10, t.statusBar, t.rose);
+                c.DrawTextCentered(128, 50, e.isDir ? "Delete Folder & Contents?" : "Delete File?", t.rose, 1);
+                c.DrawHLine(26, 63, 204, t.cardBorder);
+                c.DrawTextClipped(26, 72, 204, rel.c_str(), t.text, 1);
+                c.DrawTextCentered(128, 90, "This cannot be undone.", t.textMuted, 1);
+
+                bool cSel = (app.expConfirmSel == 0);
+                bool dSel = (app.expConfirmSel == 1);
+                c.DrawRoundedRect(26, 116, 94, 24, 6, cSel ? t.cardSelected : t.card,
+                                  cSel ? t.cardBorderSelected : t.cardBorder);
+                c.DrawTextCentered(73, 124, "Cancel", t.text, 1);
+
+                c.DrawRoundedRect(136, 116, 94, 24, 6, dSel ? t.rose : t.card, t.rose);
+                c.DrawTextCentered(183, 124, "Delete", dSel ? t.accentText : t.rose, 1);
+            }
         }
         else // ScreenMode::WifiDrop
         {
@@ -1471,6 +1657,57 @@ namespace
         }
     }
 
+    void LoadExplorerDir(AppState& app, const std::string& relDir)
+    {
+        app.expDir = relDir.empty() ? "/" : relDir;
+        app.expEntries = SdStorage::ListDirectory(app.expDir);
+        app.expSel = 0;
+        app.expScroll = 0;
+        app.expConfirmOpen = false;
+        app.expConfirmSel = 0;
+        app.expHasSpace = SdStorage::GetFreeSpace(app.expFreeBytes, app.expTotalBytes);
+    }
+
+    void OpenSdExplorer(AppState& app)
+    {
+        StopDropServer(app);
+        app.mode = ScreenMode::SdExplorer;
+        app.expJumpIdx = 0;
+        if (SdStorage::DirExists(SdStorage::ResolvePath("/_pico/tools")))
+            LoadExplorerDir(app, "/_pico/tools");
+        else
+            LoadExplorerDir(app, "/");
+    }
+
+    void ExplorerGoUpOrHub(AppState& app)
+    {
+        if (app.expDir == "/" || app.expDir.empty())
+        {
+            app.mode = ScreenMode::Hub;
+            return;
+        }
+        size_t sl = app.expDir.find_last_of('/');
+        std::string parent = (sl == std::string::npos || sl == 0) ? "/" : app.expDir.substr(0, sl);
+        LoadExplorerDir(app, parent);
+    }
+
+    void ExplorerQuickJump(AppState& app)
+    {
+        static const char* kJumps[4] = { "/_pico/tools", "/_pico", "/roms", "/" };
+        for (int tries = 0; tries < 4; ++tries)
+        {
+            app.expJumpIdx = (app.expJumpIdx + 1) % 4;
+            const char* dst = kJumps[app.expJumpIdx];
+            if (SdStorage::DirExists(SdStorage::ResolvePath(dst)))
+            {
+                LoadExplorerDir(app, dst);
+                ShowToast(app, std::string("Opened ") + dst, ActiveTheme(app).sky, 110);
+                return;
+            }
+        }
+        LoadExplorerDir(app, "/");
+    }
+
     void ActivateMenuRow(AppState& app, int row, Canvas& topC, Canvas& botC)
     {
         if (row == 0)
@@ -1481,16 +1718,21 @@ namespace
         else if (row == 1)
         {
             app.menuOpen = false;
-            OpenWifiScanner(app, app.mode);
+            OpenSdExplorer(app);
         }
         else if (row == 2)
+        {
+            app.menuOpen = false;
+            OpenWifiScanner(app, app.mode == ScreenMode::SdExplorer ? ScreenMode::Hub : app.mode);
+        }
+        else if (row == 3)
         {
             app.menuOpen = false;
             StopDropServer(app);
             app.mode = ScreenMode::Hub;
             RunCheckUpdates(app, topC, botC, false);
         }
-        else if (row == 3)
+        else if (row == 4)
         {
             app.running = false;
         }
@@ -1746,17 +1988,17 @@ namespace
 
         if (app.menuOpen)
         {
-            if (rep & KEY_DOWN) app.menuSel = (app.menuSel + 1) % 4;
-            if (rep & KEY_UP)   app.menuSel = (app.menuSel + 3) % 4;
+            if (rep & KEY_DOWN) app.menuSel = (app.menuSel + 1) % 5;
+            if (rep & KEY_UP)   app.menuSel = (app.menuSel + 4) % 5;
             if (down & KEY_B) { app.menuOpen = false; return; }
             if (down & KEY_A) { ActivateMenuRow(app, app.menuSel, topC, botC); return; }
             if (tapped)
             {
-                if (!Rect{18, 26, 220, 142}.Contains(tx, ty)) { app.menuOpen = false; return; }
-                if (ty < 50 && tx > 170) { app.menuOpen = false; return; }
-                for (int i = 0; i < 4; ++i)
+                if (!Rect{18, 14, 220, 164}.Contains(tx, ty)) { app.menuOpen = false; return; }
+                if (ty < 36 && tx > 170) { app.menuOpen = false; return; }
+                for (int i = 0; i < 5; ++i)
                 {
-                    if (Rect{28, 56 + i * 26, 200, 22}.Contains(tx, ty))
+                    if (Rect{28, 41 + i * 26, 200, 22}.Contains(tx, ty))
                     {
                         app.menuSel = i;
                         ActivateMenuRow(app, i, topC, botC);
@@ -1853,6 +2095,120 @@ namespace
             {
                 RunScanCoversAsync(app, true, topC, botC);
                 if (app.coversScanned) ShowToast(app, "Rescanned " + app.coverSum.folder, ActiveTheme(app).text);
+            }
+        }
+        else if (app.mode == ScreenMode::SdExplorer)
+        {
+            int n = static_cast<int>(app.expEntries.size());
+            auto performDelete = [&]() {
+                if (app.expSel < 0 || app.expSel >= n) return;
+                std::string rel = ExplorerEntryRelPath(app, app.expSel);
+                std::string name = app.expEntries[app.expSel].name;
+                app.expConfirmOpen = false;
+                app.expConfirmSel = 0;
+                if (SdStorage::IsProtectedPath(rel))
+                {
+                    ShowToast(app, "Protected system path!", ActiveTheme(app).gold);
+                    return;
+                }
+                if (SdStorage::RemoveRecursive(SdStorage::ResolvePath(rel), 0))
+                {
+                    SdStorage::SyncPackagesWithDisk(app.pkgs);
+                    app.coversScanned = false;
+                    int prevSel = app.expSel;
+                    LoadExplorerDir(app, app.expDir);
+                    if (!app.expEntries.empty())
+                    {
+                        app.expSel = std::min(prevSel, static_cast<int>(app.expEntries.size()) - 1);
+                        if (app.expSel >= 5) app.expScroll = app.expSel - 4;
+                    }
+                    ShowToast(app, "Deleted " + name, ActiveTheme(app).emerald);
+                }
+                else
+                {
+                    ShowToast(app, "Delete failed: " + name, ActiveTheme(app).rose);
+                }
+            };
+
+            if (app.expConfirmOpen)
+            {
+                if (down & KEY_B) { app.expConfirmOpen = false; app.expConfirmSel = 0; return; }
+                if (down & (KEY_LEFT | KEY_RIGHT)) app.expConfirmSel = 1 - app.expConfirmSel;
+                if (tapped)
+                {
+                    if (Rect{26, 116, 94, 24}.Contains(tx, ty)) { app.expConfirmOpen = false; app.expConfirmSel = 0; return; }
+                    if (Rect{136, 116, 94, 24}.Contains(tx, ty)) { performDelete(); return; }
+                    if (!Rect{16, 40, 224, 112}.Contains(tx, ty)) { app.expConfirmOpen = false; app.expConfirmSel = 0; return; }
+                }
+                if (down & KEY_A)
+                {
+                    if (app.expConfirmSel == 1) performDelete();
+                    else { app.expConfirmOpen = false; app.expConfirmSel = 0; }
+                }
+                return;
+            }
+
+            if ((down & KEY_B) || (tapped && Rect{190, 0, 66, 24}.Contains(tx, ty)))
+            {
+                ExplorerGoUpOrHub(app);
+                return;
+            }
+            if ((down & KEY_Y) || (tapped && Rect{88, 162, 80, 24}.Contains(tx, ty)))
+            {
+                ExplorerQuickJump(app);
+                return;
+            }
+
+            if (n > 0)
+            {
+                if (rep & KEY_DOWN) app.expSel = (app.expSel + 1) % n;
+                if (rep & KEY_UP)   app.expSel = (app.expSel - 1 + n) % n;
+                if (rep & KEY_R)    app.expSel = std::min(n - 1, app.expSel + 5);
+                if (rep & KEY_L)    app.expSel = std::max(0, app.expSel - 5);
+                if (app.expSel < app.expScroll) app.expScroll = app.expSel;
+                if (app.expSel >= app.expScroll + 5) app.expScroll = app.expSel - 4;
+
+                auto tryOpen = [&]() {
+                    const auto& e = app.expEntries[app.expSel];
+                    if (e.isDir) LoadExplorerDir(app, ExplorerEntryRelPath(app, app.expSel));
+                    else ExplorerGoUpOrHub(app);
+                };
+
+                auto tryAskDelete = [&]() {
+                    std::string rel = ExplorerEntryRelPath(app, app.expSel);
+                    if (SdStorage::IsProtectedPath(rel))
+                    {
+                        ShowToast(app, "Protected system path!", ActiveTheme(app).gold);
+                        return;
+                    }
+                    app.expConfirmOpen = true;
+                    app.expConfirmSel = 0; // Always default to Cancel!
+                };
+
+                if (tapped)
+                {
+                    if (ty >= 29 && ty < 159 && tx >= 8 && tx < 244)
+                    {
+                        int row = (ty - 29) / 26;
+                        int idx = app.expScroll + row;
+                        if (row >= 0 && row < 5 && idx < n)
+                        {
+                            if (idx == app.expSel && app.expEntries[idx].isDir)
+                                LoadExplorerDir(app, ExplorerEntryRelPath(app, idx));
+                            else
+                                app.expSel = idx;
+                        }
+                        return;
+                    }
+                    if (Rect{8, 162, 74, 24}.Contains(tx, ty))   { tryOpen(); return; }
+                    if (Rect{174, 162, 74, 24}.Contains(tx, ty)) { tryAskDelete(); return; }
+                }
+                if (down & KEY_A) tryOpen();
+                if (down & KEY_X) tryAskDelete();
+            }
+            else if ((down & KEY_A) || (tapped && Rect{8, 162, 74, 24}.Contains(tx, ty)))
+            {
+                ExplorerGoUpOrHub(app);
             }
         }
         else // ScreenMode::WifiDrop

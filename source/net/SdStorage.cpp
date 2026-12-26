@@ -1,9 +1,13 @@
 #include "SdStorage.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
+#include <nds.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 namespace net
@@ -361,5 +365,102 @@ namespace net
             return true;
         }
         return false;
+    }
+
+    bool SdStorage::IsProtectedPath(const std::string& cleanRelPath)
+    {
+        std::string lo = cleanRelPath;
+        for (char& c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return lo == "/" || lo == "/roms" || lo == "/_pico" || lo == "/_pico/tools" || lo == "/_picoboot.nds";
+    }
+
+    bool SdStorage::RemoveRecursive(const std::string& fullPath, int depth)
+    {
+        if (depth > 8) return false;
+        struct stat st{};
+        if (stat(fullPath.c_str(), &st) != 0) return false;
+
+        if (!S_ISDIR(st.st_mode))
+        {
+            cothread_yield();
+            return unlink(fullPath.c_str()) == 0;
+        }
+
+        std::vector<std::string> subDirs;
+        std::vector<std::string> files;
+        DIR* d = opendir(fullPath.c_str());
+        if (!d) return false;
+        while (dirent* ent = readdir(d))
+        {
+            const char* n = ent->d_name;
+            if (std::strcmp(n, ".") == 0 || std::strcmp(n, "..") == 0) continue;
+            std::string child = (fullPath.back() == '/') ? (fullPath + n) : (fullPath + "/" + n);
+            struct stat cst{};
+            if (stat(child.c_str(), &cst) == 0 && S_ISDIR(cst.st_mode))
+                subDirs.push_back(child);
+            else
+                files.push_back(child);
+        }
+        closedir(d);
+
+        for (const auto& f : files)
+        {
+            cothread_yield();
+            if (unlink(f.c_str()) != 0) return false;
+        }
+        for (const auto& sub : subDirs)
+        {
+            if (!RemoveRecursive(sub, depth + 1)) return false;
+        }
+        cothread_yield();
+        return rmdir(fullPath.c_str()) == 0;
+    }
+
+    std::vector<SdEntry> SdStorage::ListDirectory(const std::string& cleanRelDir)
+    {
+        std::vector<SdEntry> entries;
+        std::string fullDir = ResolvePath(cleanRelDir.empty() ? "/" : cleanRelDir);
+        DIR* d = opendir(fullDir.c_str());
+        if (!d) return entries;
+
+        while (dirent* ent = readdir(d))
+        {
+            const char* n = ent->d_name;
+            if (std::strcmp(n, ".") == 0 || std::strcmp(n, "..") == 0) continue;
+            std::string full = (fullDir.back() == '/') ? (fullDir + n) : (fullDir + "/" + n);
+            struct stat st{};
+            if (stat(full.c_str(), &st) != 0) continue;
+
+            SdEntry e;
+            e.name = n;
+            e.isDir = S_ISDIR(st.st_mode);
+            e.size = e.isDir ? 0ULL : static_cast<uint64_t>(st.st_size);
+            entries.push_back(std::move(e));
+        }
+        closedir(d);
+
+        std::sort(entries.begin(), entries.end(), [](const SdEntry& a, const SdEntry& b) {
+            if (a.isDir != b.isDir) return a.isDir > b.isDir;
+            size_t len = std::min(a.name.size(), b.name.size());
+            for (size_t i = 0; i < len; ++i)
+            {
+                int ca = std::tolower(static_cast<unsigned char>(a.name[i]));
+                int cb = std::tolower(static_cast<unsigned char>(b.name[i]));
+                if (ca != cb) return ca < cb;
+            }
+            return a.name.size() < b.name.size();
+        });
+        return entries;
+    }
+
+    bool SdStorage::GetFreeSpace(uint64_t& outFreeBytes, uint64_t& outTotalBytes)
+    {
+        struct statvfs vfs{};
+        std::string root = ResolvePath("/");
+        if (statvfs(root.c_str(), &vfs) != 0) return false;
+        uint64_t bsz = vfs.f_frsize ? static_cast<uint64_t>(vfs.f_frsize) : static_cast<uint64_t>(vfs.f_bsize);
+        outFreeBytes = static_cast<uint64_t>(vfs.f_bavail) * bsz;
+        outTotalBytes = static_cast<uint64_t>(vfs.f_blocks) * bsz;
+        return true;
     }
 }

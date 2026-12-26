@@ -161,55 +161,6 @@ go('/roms');
             if (r <= 0) return r;
             return recv(fd, buf, len, 0);
         }
-        bool IsProtectedPath(const std::string& clean)
-        {
-            std::string lo = clean;
-            for (char& c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            return lo == "/" || lo == "/roms" || lo == "/_pico" || lo == "/_pico/tools" || lo == "/_picoboot.nds";
-        }
-
-        // Safely removes a file or directory tree without holding nested DIR handles open on libfat
-        bool RemoveRecursive(const std::string& fullPath, int depth)
-        {
-            if (depth > 8) return false;
-            struct stat st{};
-            if (stat(fullPath.c_str(), &st) != 0) return false;
-
-            if (!S_ISDIR(st.st_mode))
-            {
-                cothread_yield();
-                return unlink(fullPath.c_str()) == 0;
-            }
-
-            std::vector<std::string> subDirs;
-            std::vector<std::string> files;
-            DIR* d = opendir(fullPath.c_str());
-            if (!d) return false;
-            while (dirent* ent = readdir(d))
-            {
-                const char* n = ent->d_name;
-                if (std::strcmp(n, ".") == 0 || std::strcmp(n, "..") == 0) continue;
-                std::string child = (fullPath.back() == '/') ? (fullPath + n) : (fullPath + "/" + n);
-                struct stat cst{};
-                if (stat(child.c_str(), &cst) == 0 && S_ISDIR(cst.st_mode))
-                    subDirs.push_back(child);
-                else
-                    files.push_back(child);
-            }
-            closedir(d);
-
-            for (const auto& f : files)
-            {
-                cothread_yield();
-                if (unlink(f.c_str()) != 0) return false;
-            }
-            for (const auto& sub : subDirs)
-            {
-                if (!RemoveRecursive(sub, depth + 1)) return false;
-            }
-            cothread_yield();
-            return rmdir(fullPath.c_str()) == 0;
-        }
     }
 
     bool HttpFileServer::Start(uint16_t port)
@@ -652,13 +603,13 @@ go('/roms');
             SendTextResponse(fd, 400, "Bad Request", "text/plain", "Bad path");
             return;
         }
-        if (IsProtectedPath(clean))
+        if (SdStorage::IsProtectedPath(clean))
         {
             SendTextResponse(fd, 403, "Forbidden", "application/json", "{\"ok\":false,\"error\":\"protected\"}");
             return;
         }
         std::string full = SdStorage::ResolvePath(clean);
-        if (RemoveRecursive(full, 0))
+        if (SdStorage::RemoveRecursive(full, 0))
         {
             _lastEvent = "Deleted " + clean;
             SendTextResponse(fd, 200, "OK", "application/json", "{\"ok\":true}");

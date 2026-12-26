@@ -18,6 +18,7 @@ namespace ui
         Warn,
         Folder,
         Cover,
+        Lab,
         Count
     };
 
@@ -239,6 +240,24 @@ namespace ui
             "................",
             "................",
         };
+        static const char* const kLab[16] = {
+            "................",
+            ".....KKKKKK.....",
+            "...KKRRRRRRKK...",
+            "..KRRRRRRRRRRK..",
+            "..KRRRRRRRRRRK..",
+            ".KRRRRRRRRRRRRK.",
+            ".KRRRRKKKKRRRRK.",
+            ".KKKKKWWWWKKKKK.",
+            ".KKKKKWBBWKKKKK.",
+            ".KWWWWKKKKWWWWK.",
+            ".KWWWWWWWWWWWWK.",
+            "..KWWWWWWWWWWK..",
+            "..KWWWWWWWWWWK..",
+            "...KKWWWWWWKK...",
+            ".....KKKKKK.....",
+            "................",
+        };
 
         switch (id)
         {
@@ -254,6 +273,7 @@ namespace ui
             case SpriteId::Warn:     return kWarn;
             case SpriteId::Folder:   return kFolder;
             case SpriteId::Cover:    return kCover;
+            case SpriteId::Lab:      return kLab;
             default:                 return kCloud;
         }
     }
