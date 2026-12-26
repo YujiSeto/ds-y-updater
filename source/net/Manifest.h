@@ -10,7 +10,7 @@
 
 namespace net
 {
-    constexpr const char* kUpdaterSelfVersion = "v1.4.0";
+    constexpr const char* kUpdaterSelfVersion = "v1.5.0";
     constexpr const char* kManifestUrl = "https://yujiseto.github.io/ds-y-launcher/updates.json";
 
     struct UpdatePackage
@@ -59,7 +59,7 @@ namespace net
                 "updater",
                 "Updater",
                 "DS Y Updater",
-                "OTA GitHub Updater & Browser Wi-Fi Drop",
+                "OTA Updates, Box Art Covers & Wi-Fi Drop",
                 "", kUpdaterSelfVersion,
                 "/_pico/tools/DSYUpdater.nds",
                 "https://github.com/YujiSeto/ds-y-updater/releases/latest/download/DSYUpdater.nds",
@@ -73,16 +73,6 @@ namespace net
                 "", "",
                 "/_pico/tools/PKTool.nds",
                 "https://github.com/pioacosta/PKTool/releases/latest/download/PKTool.nds",
-                0, 0, false, false, false, {}, {}
-            },
-            {
-                "boxart",
-                "Boxart",
-                "TwilightBoxart",
-                "Wi-Fi Nintendo DS Game Cover Downloader",
-                "", "",
-                "/_pico/tools/TwilightBoxart.nds",
-                "https://github.com/KirovAir/TwilightBoxart/releases/latest/download/TwilightBoxart-DS-DSi.nds",
                 0, 0, false, false, false, {}, {}
             }
         };

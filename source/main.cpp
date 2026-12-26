@@ -27,21 +27,16 @@ namespace
 {
     alignas(4) uint16_t gTopBackBuf[kScreenW * kScreenH];
     alignas(4) uint16_t gBotBackBuf[kScreenW * kScreenH];
-    // Dedicated 64 KB EWRAM stack for libcurl + mbedTLS (prevents 15 KB DTCM stack overflow!)
+    // Dedicated 64 KB EWRAM stack for libcurl + mbedTLS + async ROM scanner
     alignas(8) uint8_t gOtaWorkerStack[64 * 1024];
     int gTopBgId = 0;
     int gBotBgId = 0;
 
-    enum class Tab : uint8_t
-    {
-        Updates = 0,
-        Covers,
-        WifiDrop
-    };
-
     enum class ScreenMode : uint8_t
     {
-        Main = 0,
+        Hub = 0,
+        Covers,
+        WifiDrop,
         WifiScan,
         WifiPassword
     };
@@ -63,18 +58,19 @@ namespace
         bool menuOpen = false;
         int menuSel = 0;
 
-        ScreenMode mode = ScreenMode::Main;
-        Tab tab = Tab::Updates;
-        std::vector<UpdatePackage> pkgs;
-        int gridSel = 0; // 0..4 = packages, 5 = Wi-Fi Setup tile
+        ScreenMode mode = ScreenMode::Hub;
+        ScreenMode wifiReturnMode = ScreenMode::Hub;
+        std::vector<UpdatePackage> pkgs; // 0..3: Launcher, Checkpoint, Updater, PKTool
+        int gridSel = 0;                 // 0..3 = apps, 4 = Covers, 5 = Wi-Fi Drop
 
         WifiManager wifi;
         HttpFileServer server;
         MdnsResponder mdns;
         QrCodeV2 dropQr;
         std::string dropQrUrl;
+        bool dropUserStopped = false;
 
-        // Wi-Fi Scanner & Touch Keyboard state
+        // Wi-Fi Scanner & Touch/D-Pad Keyboard state
         std::vector<ScannedAp> scannedAps;
         int apSel = 0;
         int apScroll = 0;
@@ -89,8 +85,9 @@ namespace
         bool autoChecked = false;
         bool manifestLoaded = false;
 
-        // Live transfer overlays
+        // Live transfer / worker overlays
         bool otaBusy = false;
+        bool coverScanBusy = false;
         bool coverBusy = false;
         int otaAnimTick = 0;
         TransferProgress otaProg;
@@ -99,6 +96,7 @@ namespace
         // Built-in DS Box Art Cover Downloader state
         bool coversScanned = false;
         CoverScanSummary coverSum;
+        CoverScanProgress coverScanProg;
         std::vector<RomCoverItem> coverItems;
         CoverProgress coverProg;
 
@@ -178,6 +176,12 @@ namespace
         return n;
     }
 
+    bool IsWifiConnecting(const AppState& app)
+    {
+        auto st = app.wifi.GetState();
+        return st == WifiState::Connecting || st == WifiState::ScanningCustom || st == WifiState::ScanningList;
+    }
+
     // -------------------------------------------------------------------------
     // Top Screen Rendering
     // -------------------------------------------------------------------------
@@ -192,10 +196,7 @@ namespace
         // Live Wi-Fi status indicator dot
         uint16_t wifiDot = t.textSubtle;
         if (app.wifi.IsConnected()) wifiDot = t.emerald;
-        else if (app.wifi.GetState() == WifiState::Connecting ||
-                 app.wifi.GetState() == WifiState::ScanningCustom ||
-                 app.wifi.GetState() == WifiState::ScanningList)
-            wifiDot = t.gold;
+        else if (IsWifiConnecting(app)) wifiDot = t.gold;
         else if (app.wifi.GetState() == WifiState::Failed) wifiDot = t.rose;
         c.DrawRoundedFill(184, 6, 6, 6, 2, wifiDot);
 
@@ -226,7 +227,7 @@ namespace
         }
         else if (innerW > 36)
         {
-            // Smooth animated bouncing bar so user always sees the app is alive during DNS/TLS!
+            // Smooth animated bouncing bar so user always sees the app is alive!
             int barW = innerW / 3;
             int span = innerW - barW;
             int cycle = (animTick * 2) % (span * 2);
@@ -249,27 +250,42 @@ namespace
             return;
         }
 
+        // Non-blocking async ROM folder scan overlay
+        if (app.coverScanBusy)
+        {
+            c.DrawRoundedRect(14, 38, 228, 114, 10, t.card, t.sky);
+            c.BlitSprite16(120, 48, SpriteId::Cover, t);
+            c.DrawTextCentered(128, 72, "Scanning DS ROMs...", t.text, 1);
+
+            DrawProgressBar(c, 28, 90, 200, 12, 0, 0, t.sky, t, app.otaAnimTick);
+
+            char scanLine[48];
+            std::snprintf(scanLine, sizeof(scanLine), "Checked: %d files  (%d games)",
+                          static_cast<int>(app.coverScanProg.scannedFiles),
+                          static_cast<int>(app.coverScanProg.retailFound));
+            c.DrawTextCentered(128, 111, scanLine, t.textMuted, 1);
+            c.DrawTextCentered(128, 132,
+                               app.coverScanProg.cancelRequested ? "Stopping scan..." : "Press B to Cancel",
+                               app.coverScanProg.cancelRequested ? t.rose : t.textSubtle, 1);
+            return;
+        }
+
         // Active cover batch download progress card (with LIVE 53x48 RGB555 cover preview!)
         if (app.coverBusy)
         {
             c.DrawRoundedRect(10, 26, 236, 134, 10, t.card, t.sky);
             c.DrawText(20, 35, "Downloading DS Box Art", t.text, 1);
 
-            // Live 53x48 cover thumbnail on the left
             c.DrawRoundedRect(18, 52, 57, 52, 5, t.statusBar, app.coverProg.hasPreview ? t.emerald : t.cardBorder);
             if (app.coverProg.hasPreview)
             {
                 for (int ty = 0; ty < kCoverThumbH; ++ty)
-                {
                     for (int tx = 0; tx < kCoverThumbW; ++tx)
-                    {
                         c.PutPixel(20 + tx, 54 + ty, app.coverProg.preview53x48[ty * kCoverThumbW + tx]);
-                    }
-                }
             }
             else
             {
-                c.BlitSprite16(38, 70, SpriteId::Download, t);
+                c.BlitSprite16(38, 70, SpriteId::Cover, t);
             }
 
             int cur = app.coverProg.current;
@@ -370,7 +386,7 @@ namespace
             {
                 std::string netLine = "Network: " + app.targetAp.ssid;
                 c.DrawTextClipped(18, 68, 220, netLine.c_str(), t.sky, 1);
-                std::string secLine = std::string("Security: ") + SecurityLabel(app.targetAp.security) + "  |  Tap OK to connect";
+                std::string secLine = std::string("Security: ") + SecurityLabel(app.targetAp.security) + "  |  START or OK to join";
                 c.DrawTextClipped(18, 82, 220, secLine.c_str(), t.textMuted, 1);
             }
 
@@ -405,7 +421,7 @@ namespace
             return;
         }
 
-        // Compact Wi-Fi status strip
+        // Compact Wi-Fi status strip (always visible on Hub, Covers, and Wi-Fi Drop)
         uint16_t wfBorder = app.wifi.IsConnected() ? t.emerald
                           : (app.wifi.GetState() == WifiState::Failed ? t.rose : t.gold);
         c.DrawRoundedRect(10, 24, 236, 24, 6, t.card, wfBorder);
@@ -413,39 +429,13 @@ namespace
         c.DrawTextClipped(36, 32, 166, app.wifi.GetStatusText().c_str(), t.text, 1);
         c.DrawTextRight(240, 32, app.wifi.IsDsiWifi() ? "DSi" : "DS", t.textSubtle, 1);
 
-        if (app.tab == Tab::Updates)
+        if (app.mode == ScreenMode::Hub)
         {
-            if (app.gridSel == 5)
-            {
-                // Wi-Fi Setup tile details
-                c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, wfBorder);
-                c.DrawRoundedRect(18, 62, 40, 40, 7, t.statusBar, t.cardBorder);
-                c.BlitSprite16(30, 74, SpriteId::Wifi, t);
-
-                c.DrawText(66, 65, "Wi-Fi Setup & Scanner", t.text, 1);
-                c.DrawTextClipped(66, 79, 172, "Scan 2.4GHz networks & save password", t.textMuted, 1);
-                c.DrawHLine(18, 108, 220, t.cardBorder);
-
-                char diag[64];
-                std::snprintf(diag, sizeof(diag), "Mode: %s   Console WFC Slots: %d",
-                              app.wifi.IsDsiWifi() ? "DSi (WPA2)" : "DS (Open/WEP)",
-                              app.wifi.GetWfcSlotCount());
-                c.DrawTextClipped(20, 116, 218, diag, t.textMuted, 1);
-
-                std::string ipLine = app.wifi.IsConnected()
-                                         ? ("IP: " + app.wifi.GetIpString() + "  (Connected)")
-                                         : "Not connected — Press A to scan Wi-Fi";
-                c.DrawTextClipped(20, 132, 218, ipLine.c_str(), app.wifi.IsConnected() ? t.emerald : t.sky, 1);
-                c.DrawTextClipped(20, 148, 218, "Saved config: /_pico/wifi.txt", t.textSubtle, 1);
-
-                c.DrawTextCentered(128, 179, "A: Open Wi-Fi Scanner   START: Menu", t.textSubtle, 1);
-            }
-            else if (app.gridSel < static_cast<int>(app.pkgs.size()))
+            if (app.gridSel < static_cast<int>(app.pkgs.size()))
             {
                 const auto& p = app.pkgs[app.gridSel];
                 c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, p.hasUpdate ? t.sky : t.cardBorder);
 
-                // Real 32x32 NDS icon inside crisp 40x40 frame!
                 c.DrawRoundedRect(18, 62, 40, 40, 7, t.statusBar, t.cardBorder);
                 if (p.hasIcon)
                     c.BlitNdsIcon32(22, 66, p.iconTiles, p.iconPal);
@@ -475,13 +465,59 @@ namespace
                 uint32_t dispSize = p.expectedSize > 0 ? p.expectedSize : p.installedSize;
                 std::string szLine = "Size: " + (dispSize > 0 ? FormatBytes(dispSize) : std::string("Auto")) + "  |  NDS CRC-16 Safe";
                 c.DrawTextClipped(20, 148, 216, szLine.c_str(), t.textSubtle, 1);
-
-                c.DrawTextCentered(128, 179, "A: Install/Update   Y: Update All   START: Menu", t.textSubtle, 1);
             }
+            else if (app.gridSel == 4)
+            {
+                // Tile 4: Built-in DS Box Art Downloader preview card
+                uint16_t covBorder = (app.coversScanned && app.coverSum.missingCovers == 0) ? t.emerald : t.sky;
+                c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, covBorder);
+
+                c.DrawRoundedRect(18, 62, 40, 40, 7, t.statusBar, t.cardBorder);
+                c.BlitSprite16(30, 74, SpriteId::Cover, t);
+
+                c.DrawText(66, 65, "DS Box Art Covers", t.text, 1);
+                c.DrawTextClipped(66, 79, 172, "Built-in GameTDB cover downloader", t.textMuted, 1);
+
+                if (app.coversScanned)
+                {
+                    char st[40];
+                    std::snprintf(st, sizeof(st), "Have: %d   Missing: %d",
+                                  app.coverSum.haveCovers, app.coverSum.missingCovers);
+                    c.DrawText(66, 93, st, app.coverSum.missingCovers > 0 ? t.sky : t.emerald, 1);
+                }
+                else
+                {
+                    c.DrawText(66, 93, "Press A to scan /roms", t.sky, 1);
+                }
+
+                c.DrawHLine(18, 108, 220, t.cardBorder);
+                c.DrawText(20, 116, "Matches 4-char GameID (even renamed)", t.textMuted, 1);
+                c.DrawText(20, 132, "Saves 128x96 BMP -> /_pico/covers/nds/", t.textSubtle, 1);
+                c.DrawText(20, 148, "Fast HTTPS Keep-Alive + Live Preview", t.textSubtle, 1);
+            }
+            else
+            {
+                // Tile 5: Browser Wi-Fi Drop preview card
+                c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, app.wifi.IsConnected() ? t.emerald : t.gold);
+
+                c.DrawRoundedRect(18, 62, 40, 40, 7, t.statusBar, t.cardBorder);
+                c.BlitSprite16(30, 74, SpriteId::Upload, t);
+
+                c.DrawText(66, 65, "Browser Wi-Fi Drop", t.text, 1);
+                c.DrawTextClipped(66, 79, 172, "Send ROMs & saves from Phone or PC", t.textMuted, 1);
+                c.DrawText(66, 93, app.wifi.IsConnected() ? "Ready: http://dsy.local + QR" : "Needs Wi-Fi connection",
+                           app.wifi.IsConnected() ? t.emerald : t.gold, 1);
+
+                c.DrawHLine(18, 108, 220, t.cardBorder);
+                c.DrawText(20, 116, "Address: http://dsy.local + QR Code", t.sky, 1);
+                c.DrawText(20, 132, "Works in Safari, Chrome, Edge & Mobile", t.textMuted, 1);
+                c.DrawText(20, 148, "Press A or R for instant Wi-Fi Drop", t.textSubtle, 1);
+            }
+
+            c.DrawTextCentered(128, 179, "A: Open/Update  Y: All  X: Wi-Fi  R: Drop", t.textSubtle, 1);
         }
-        else if (app.tab == Tab::Covers)
+        else if (app.mode == ScreenMode::Covers)
         {
-            // Built-in DS Box Art Cover Downloader top card
             c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, app.coverSum.missingCovers > 0 ? t.sky : t.emerald);
 
             c.DrawRoundedRect(18, 62, 57, 52, 5, t.statusBar, app.coverProg.hasPreview ? t.emerald : t.cardBorder);
@@ -493,7 +529,7 @@ namespace
             }
             else
             {
-                c.BlitSprite16(38, 80, SpriteId::Folder, t);
+                c.BlitSprite16(38, 80, SpriteId::Cover, t);
             }
 
             c.DrawText(84, 64, "DS Box Art Downloader", t.text, 1);
@@ -512,11 +548,10 @@ namespace
             c.DrawText(18, 141, "Output: /_pico/covers/nds/<ID>.bmp", t.textSubtle, 1);
             c.DrawText(18, 153, "Format: 128x96 8bpp (106x96 art)", t.textSubtle, 1);
 
-            c.DrawTextCentered(128, 179, "A: Download Missing   Y: All   X: Rescan", t.textSubtle, 1);
+            c.DrawTextCentered(128, 179, "A: Missing   Y: All   X: Rescan   B: Back", t.textSubtle, 1);
         }
-        else
+        else // ScreenMode::WifiDrop
         {
-            // Wi-Fi Drop Top Hero (http://dsy.local + IP + crisp scannable QR Code!)
             bool running = app.server.IsRunning();
             c.DrawRoundedRect(10, 54, 236, 74, 8, t.card, running ? t.emerald : t.cardBorder);
 
@@ -554,11 +589,12 @@ namespace
             {
                 c.BlitSprite16(20, 64, SpriteId::Upload, t);
                 c.DrawText(42, 64, "Browser Wi-Fi Drop", t.text, 1);
-                c.DrawText(42, 77, "Server stopped", t.textMuted, 1);
+                c.DrawText(42, 77, IsWifiConnecting(app) ? "Waiting for Wi-Fi..." : "Server stopped", t.textMuted, 1);
 
                 c.DrawRoundedRect(20, 96, 216, 24, 6, t.statusBar, t.cardBorder);
                 c.DrawTextCentered(128, 104,
-                                   app.wifi.IsConnected() ? "Press A for http://dsy.local + QR" : "Open Wi-Fi Setup to connect first",
+                                   app.wifi.IsConnected() ? "Press A for http://dsy.local + QR"
+                                                          : (IsWifiConnecting(app) ? "Auto-starts when Wi-Fi connects" : "Press X for Wi-Fi Setup"),
                                    t.textMuted, 1);
             }
 
@@ -580,7 +616,7 @@ namespace
                 c.DrawTextClipped(18, 156, 220, cnt, t.textSubtle, 1);
             }
 
-            c.DrawTextCentered(128, 179, "A: Start/Stop   L/R: Switch Tab   START: Menu", t.textSubtle, 1);
+            c.DrawTextCentered(128, 179, "A: Start/Stop   X: Wi-Fi   B: Back to Hub", t.textSubtle, 1);
         }
 
         if (app.toastTimer > 0 && !app.toastText.empty())
@@ -593,7 +629,7 @@ namespace
     }
 
     // -------------------------------------------------------------------------
-    // Touch Keyboard Definitions
+    // Touch + D-Pad Keyboard Definitions
     // -------------------------------------------------------------------------
     const char* kKbRow0[3] = { "1234567890", "!@#$%^&*()", "1234567890" };
     const char* kKbRow1[3] = { "qwertyuiop", "QWERTYUIOP", "-_=+[]{}\\|" };
@@ -615,7 +651,6 @@ namespace
 
     void DrawKeyboardScreen(Canvas& c, const AppState& app, const ThemePalette& t)
     {
-        // Header
         c.FillRect(0, 0, kScreenW, 24, t.statusBar);
         c.DrawHLine(0, 24, kScreenW, t.cardBorder);
         char title[36];
@@ -624,7 +659,6 @@ namespace
         c.DrawRoundedRect(194, 4, 54, 16, 4, t.pill, t.cardBorder);
         c.DrawTextCentered(221, 8, "Cancel", t.text, 1);
 
-        // Preview field
         c.DrawRoundedRect(8, 28, 240, 20, 5, t.statusBar, t.sky);
         std::string preview = app.passInput + (((app.cursorBlink / 20) & 1) ? "_" : "");
         c.DrawTextClipped(14, 34, 228, preview.c_str(), t.text, 1);
@@ -636,7 +670,6 @@ namespace
             uint16_t f = sel ? t.cardSelected : fill;
             uint16_t b = sel ? t.cardBorderSelected : border;
             uint16_t tc = sel ? t.text : txt;
-            // Keep emerald OK highlighted cleanly even when selected
             if (row == 4 && col == 3)
             {
                 f = t.emerald;
@@ -649,25 +682,21 @@ namespace
             c.DrawTextCentered(x + w / 2, y + (h - 7) / 2, lbl, tc, 1);
         };
 
-        // Row 0: 10 keys
         for (int i = 0; i < 10; ++i)
         {
             char s[2] = { kKbRow0[pg][i], '\0' };
             drawKey(0, i, 3 + i * 25, 53, 23, 24, s, t.card, t.cardBorder, t.text);
         }
-        // Row 1: 10 keys
         for (int i = 0; i < 10; ++i)
         {
             char s[2] = { kKbRow1[pg][i], '\0' };
             drawKey(1, i, 3 + i * 25, 80, 23, 24, s, t.card, t.cardBorder, t.text);
         }
-        // Row 2: 9 keys
         for (int i = 0; i < 9; ++i)
         {
             char s[2] = { kKbRow2[pg][i], '\0' };
             drawKey(2, i, 15 + i * 25, 107, 23, 24, s, t.card, t.cardBorder, t.text);
         }
-        // Row 3: Shift + 7 keys + Del
         bool shiftOn = (pg == 1);
         drawKey(3, 0, 3, 134, 36, 24, shiftOn ? "ABC" : "abc", shiftOn ? t.sky : t.pill, shiftOn ? t.sky : t.cardBorder,
                 shiftOn ? t.accentText : t.text);
@@ -678,7 +707,6 @@ namespace
         }
         drawKey(3, 8, 212, 134, 41, 24, "Del", t.pill, t.cardBorder, t.rose);
 
-        // Row 4: Sym, Space, Clear, Connect/OK
         bool symOn = (pg == 2);
         drawKey(4, 0, 4,   162, 42, 24, symOn ? "abc" : "#+=", symOn ? t.sky : t.pill, symOn ? t.sky : t.cardBorder,
                 symOn ? t.accentText : t.text);
@@ -774,43 +802,61 @@ namespace
             return;
         }
 
-        // Top 3-tab bar + Menu button
-        c.FillRect(0, 0, kScreenW, 25, t.statusBar);
-        c.DrawHLine(0, 25, kScreenW, t.cardBorder);
-
-        bool updTab = (app.tab == Tab::Updates);
-        bool covTab = (app.tab == Tab::Covers);
-        bool drpTab = (app.tab == Tab::WifiDrop);
-
-        c.DrawRoundedRect(6, 4, 62, 17, 5, updTab ? t.cardSelected : t.statusBar,
-                          updTab ? t.sky : t.cardBorder);
-        c.DrawTextCentered(37, 9, "Updates", updTab ? t.text : t.textMuted, 1);
-
-        c.DrawRoundedRect(72, 4, 58, 17, 5, covTab ? t.cardSelected : t.statusBar,
-                          covTab ? t.sky : t.cardBorder);
-        c.DrawTextCentered(101, 9, "Covers", covTab ? t.text : t.textMuted, 1);
-
-        c.DrawRoundedRect(134, 4, 58, 17, 5, drpTab ? t.cardSelected : t.statusBar,
-                          drpTab ? t.emerald : t.cardBorder);
-        c.DrawTextCentered(163, 9, "Wi-Fi", drpTab ? t.text : t.textMuted, 1);
-
-        c.DrawRoundedRect(198, 4, 52, 17, 5, t.pill, t.cardBorder);
-        c.DrawTextCentered(224, 9, "Menu", t.text, 1);
-
-        if (app.otaBusy || app.coverBusy)
+        // Busy modal overlay (OTA, Cover Download, or Async ROM Scan)
+        if (app.otaBusy || app.coverBusy || app.coverScanBusy)
         {
+            c.FillRect(0, 0, kScreenW, 25, t.statusBar);
+            c.DrawHLine(0, 25, kScreenW, t.cardBorder);
+            c.DrawText(10, 9, app.coverScanBusy ? "DS Box Art Covers" : (app.coverBusy ? "Downloading Covers" : "DS Y Updater"), t.text, 1);
+
             c.DrawRoundedRect(24, 62, 208, 66, 8, t.card, t.cardBorder);
-            c.DrawTextCentered(128, 76, app.coverBusy ? "Downloading covers..." : "Transfer in progress...", t.text, 1);
-            c.DrawTextCentered(128, 92, "Do not power off your console.", t.textMuted, 1);
+            const char* busyMsg = app.coverScanBusy ? "Scanning /roms folder..."
+                                : (app.coverBusy ? "Downloading covers..." : "Transfer in progress...");
+            c.DrawTextCentered(128, 76, busyMsg, t.text, 1);
+            c.DrawTextCentered(128, 92, app.coverScanBusy ? "Reading DS GameIDs..." : "Do not power off your console.", t.textMuted, 1);
 
             c.DrawRoundedRect(76, 108, 104, 16, 4, t.statusBar, t.rose);
             c.DrawTextCentered(128, 112, "B: Cancel", t.rose, 1);
             return;
         }
 
-        if (app.tab == Tab::Updates)
+        if (app.mode == ScreenMode::Hub)
         {
-            // Minimalist 3x2 Icon Grid (5 real 32x32 NDS tool icons + 6th Wi-Fi Setup tile!)
+            // Minimalist Top Bar: Interactive Wi-Fi Status Pill + Menu button
+            c.FillRect(0, 0, kScreenW, 25, t.statusBar);
+            c.DrawHLine(0, 25, kScreenW, t.cardBorder);
+
+            bool wfOk = app.wifi.IsConnected();
+            bool wfConn = IsWifiConnecting(app);
+            uint16_t wfDot = wfOk ? t.emerald : (wfConn ? t.gold : t.rose);
+            uint16_t wfBorder = wfOk ? t.emerald : (wfConn ? t.cardBorder : t.gold);
+            uint16_t wfFill = (!wfOk && !wfConn) ? t.cardSelected : t.card;
+
+            c.DrawRoundedRect(6, 4, 186, 17, 5, wfFill, wfBorder);
+            c.DrawRoundedFill(12, 9, 6, 6, 2, wfDot);
+
+            std::string wfLabel;
+            if (wfOk)
+            {
+                const std::string& ssid = app.wifi.GetConnectedSsid();
+                wfLabel = "Wi-Fi: " + (ssid.empty() ? app.wifi.GetIpString() : ssid);
+            }
+            else if (wfConn)
+            {
+                wfLabel = app.wifi.GetStatusText();
+            }
+            else
+            {
+                wfLabel = "Wi-Fi Setup (Tap / X)";
+            }
+            c.DrawTextClipped(22, 9, 165, wfLabel.c_str(), wfOk ? t.text : t.gold, 1);
+
+            c.DrawRoundedRect(198, 4, 52, 17, 5, t.pill, t.cardBorder);
+            c.DrawTextCentered(224, 9, "Menu", t.text, 1);
+
+            // Unified 3x2 Hub Icon Grid:
+            // Row 0: Launcher, Checkpoint, Updater
+            // Row 1: PKTool,   Covers,     Wi-Fi Drop
             const int tileW = 74;
             const int tileH = 58;
             const int gapX = 6;
@@ -826,7 +872,7 @@ namespace
                 int y = startY + row * (tileH + gapY);
                 bool sel = (i == app.gridSel);
 
-                if (i < 5 && i < static_cast<int>(app.pkgs.size()))
+                if (i < static_cast<int>(app.pkgs.size()))
                 {
                     const auto& p = app.pkgs[i];
                     uint16_t border = sel ? t.cardBorderSelected : (p.hasUpdate ? t.sky : t.cardBorder);
@@ -841,23 +887,34 @@ namespace
 
                     c.DrawTextCentered(x + tileW / 2, y + 43, p.shortName.c_str(), sel ? t.text : t.textMuted, 1);
 
-                    // Status indicator pip in top-right corner
                     uint16_t pipCol = !p.installed ? t.gold : (p.hasUpdate ? t.sky : t.emerald);
                     c.FillRect(x + tileW - 9, y + 5, 5, 5, pipCol);
                 }
-                else
+                else if (i == 4)
                 {
-                    // Tile 5: Wi-Fi Setup shortcut!
-                    uint16_t wfCol = app.wifi.IsConnected() ? t.emerald
-                                   : (app.wifi.GetState() == WifiState::Failed ? t.rose : t.gold);
-                    uint16_t border = sel ? t.cardBorderSelected : wfCol;
+                    // Tile 4: Built-in DS Box Art Covers
+                    uint16_t pipCol = (app.coversScanned && app.coverSum.missingCovers == 0) ? t.emerald : t.sky;
+                    uint16_t border = sel ? t.cardBorderSelected : t.cardBorder;
                     c.DrawRoundedRect(x, y, tileW, tileH, 8, sel ? t.cardSelected : t.card, border);
                     if (sel)
                         c.DrawRoundedRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, t.cardSelected, t.cardBorderSelected);
 
-                    c.BlitSprite16(x + (tileW - 16) / 2, y + 14, SpriteId::Wifi, t);
-                    c.DrawTextCentered(x + tileW / 2, y + 43, "Wi-Fi", sel ? t.text : wfCol, 1);
-                    c.FillRect(x + tileW - 9, y + 5, 5, 5, wfCol);
+                    c.BlitSprite16(x + (tileW - 16) / 2, y + 14, SpriteId::Cover, t);
+                    c.DrawTextCentered(x + tileW / 2, y + 43, "Covers", sel ? t.text : t.textMuted, 1);
+                    c.FillRect(x + tileW - 9, y + 5, 5, 5, pipCol);
+                }
+                else
+                {
+                    // Tile 5: Browser Wi-Fi Drop (http://dsy.local + QR)
+                    uint16_t pipCol = app.wifi.IsConnected() ? t.emerald : t.gold;
+                    uint16_t border = sel ? t.cardBorderSelected : t.cardBorder;
+                    c.DrawRoundedRect(x, y, tileW, tileH, 8, sel ? t.cardSelected : t.card, border);
+                    if (sel)
+                        c.DrawRoundedRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, t.cardSelected, t.cardBorderSelected);
+
+                    c.BlitSprite16(x + (tileW - 16) / 2, y + 14, SpriteId::Upload, t);
+                    c.DrawTextCentered(x + tileW / 2, y + 43, "Wi-Fi Drop", sel ? t.text : t.textMuted, 1);
+                    c.FillRect(x + tileW - 9, y + 5, 5, 5, pipCol);
                 }
             }
 
@@ -865,10 +922,16 @@ namespace
             int updCount = CountAvailableUpdates(app);
             bool canNet = app.wifi.IsConnected() && app.fatOk;
 
-            if (app.gridSel == 5)
+            if (app.gridSel == 4)
             {
                 c.DrawRoundedRect(8, 162, 116, 24, 6, t.sky, t.sky);
-                c.DrawTextCentered(66, 170, "A: Wi-Fi Setup", t.accentText, 1);
+                c.DrawTextCentered(66, 170, "A: Open Covers", t.accentText, 1);
+            }
+            else if (app.gridSel == 5)
+            {
+                uint16_t dFill = canNet ? t.emerald : t.gold;
+                c.DrawRoundedRect(8, 162, 116, 24, 6, dFill, dFill);
+                c.DrawTextCentered(66, 170, canNet ? "A: Wi-Fi Drop" : "A: Wi-Fi Setup", t.accentText, 1);
             }
             else
             {
@@ -900,8 +963,14 @@ namespace
                 c.DrawTextCentered(190, 170, allLbl, hiAll ? t.accentText : t.text, 1);
             }
         }
-        else if (app.tab == Tab::Covers)
+        else if (app.mode == ScreenMode::Covers)
         {
+            c.FillRect(0, 0, kScreenW, 24, t.statusBar);
+            c.DrawHLine(0, 24, kScreenW, t.cardBorder);
+            c.DrawText(10, 8, "DS Box Art Covers", t.text, 1);
+            c.DrawRoundedRect(194, 4, 54, 16, 4, t.pill, t.cardBorder);
+            c.DrawTextCentered(221, 8, "B: Back", t.text, 1);
+
             bool canNet = app.wifi.IsConnected() && app.fatOk;
             int miss = app.coverSum.missingCovers;
 
@@ -916,41 +985,46 @@ namespace
                 std::snprintf(missBtn, sizeof(missBtn), "All %d Covers Installed!", app.coverSum.totalRoms);
 
             uint16_t pFill = !canNet ? t.gold : (miss > 0 ? t.sky : t.emerald);
-            c.DrawRoundedRect(18, 36, 220, 32, 8, pFill, pFill);
-            c.DrawTextCentered(128, 48, missBtn, t.accentText, 1);
+            c.DrawRoundedRect(18, 34, 220, 32, 8, pFill, pFill);
+            c.DrawTextCentered(128, 46, missBtn, t.accentText, 1);
 
-            c.DrawRoundedRect(18, 76, 220, 26, 7, t.card, canNet ? t.cardBorderSelected : t.cardBorder);
-            c.DrawTextCentered(128, 85, "Y: Redownload All Covers", canNet ? t.text : t.textSubtle, 1);
+            c.DrawRoundedRect(18, 72, 220, 26, 7, t.card, canNet ? t.cardBorderSelected : t.cardBorder);
+            c.DrawTextCentered(128, 81, "Y: Redownload All Covers", canNet ? t.text : t.textSubtle, 1);
 
-            c.DrawRoundedRect(18, 110, 220, 50, 8, t.card, t.cardBorder);
-            c.DrawText(28, 119, "Instant DS Y Launcher Covers:", t.text, 1);
-            c.DrawText(28, 132, "- Matches GameID (works if renamed!)", t.textMuted, 1);
-            c.DrawText(28, 145, "- 256-color Median-Cut BMP (106x96)", t.textMuted, 1);
+            c.DrawRoundedRect(18, 104, 220, 24, 7, t.card, t.cardBorder);
+            c.DrawTextCentered(128, 112, "X: Rescan /roms Folder", t.textMuted, 1);
 
-            c.DrawTextCentered(128, 170, "X: Rescan /roms   |   L/R: Switch Tab", t.textSubtle, 1);
+            c.DrawRoundedRect(18, 134, 220, 48, 8, t.card, t.cardBorder);
+            c.DrawText(28, 143, "Matches GameID (works if renamed!)", t.textMuted, 1);
+            c.DrawText(28, 156, "256-color Median-Cut BMP (106x96)", t.textMuted, 1);
+            c.DrawText(28, 169, "Saved in /_pico/covers/nds/<ID>.bmp", t.textSubtle, 1);
         }
-        else
+        else // ScreenMode::WifiDrop
         {
-            // Wi-Fi Drop Bottom Screen
+            c.FillRect(0, 0, kScreenW, 24, t.statusBar);
+            c.DrawHLine(0, 24, kScreenW, t.cardBorder);
+            c.DrawText(10, 8, "Browser Wi-Fi Drop", t.text, 1);
+            c.DrawRoundedRect(194, 4, 54, 16, 4, t.pill, t.cardBorder);
+            c.DrawTextCentered(221, 8, "B: Back", t.text, 1);
+
             bool running = app.server.IsRunning();
             bool canStart = app.wifi.IsConnected() && app.fatOk;
 
             uint16_t btnFill = running ? t.rose : (canStart ? t.emerald : t.gold);
-            uint16_t btnBorder = btnFill;
-            const char* btnLabel = running ? "Stop Wi-Fi Drop Server"
-                                 : (canStart ? "Start Wi-Fi Drop Server" : "Open Wi-Fi Setup First");
+            const char* btnLabel = running ? "A: Stop Wi-Fi Drop Server"
+                                 : (canStart ? "A: Start Wi-Fi Drop Server" : "A: Open Wi-Fi Setup");
 
-            c.DrawRoundedRect(28, 38, 200, 32, 8, btnFill, btnBorder);
-            c.DrawTextCentered(128, 50, btnLabel, t.accentText, 1);
+            c.DrawRoundedRect(24, 36, 208, 32, 8, btnFill, btnFill);
+            c.DrawTextCentered(128, 48, btnLabel, t.accentText, 1);
 
-            c.DrawRoundedRect(14, 80, 228, 76, 8, t.card, t.cardBorder);
-            c.DrawText(24, 90,  "How to transfer files:", t.text, 1);
-            c.DrawText(24, 105, "1. Join same Wi-Fi on Phone or PC", t.textMuted, 1);
-            c.DrawText(24, 118, "2. Scan QR or open http://dsy.local", t.sky, 1);
-            c.DrawText(24, 131, "3. Upload/Download ROMs & saves!", t.textMuted, 1);
-            c.DrawText(24, 144, "No FTP app required.", t.emerald, 1);
+            c.DrawRoundedRect(14, 78, 228, 76, 8, t.card, t.cardBorder);
+            c.DrawText(24, 88,  "How to transfer files:", t.text, 1);
+            c.DrawText(24, 103, "1. Join same Wi-Fi on Phone or PC", t.textMuted, 1);
+            c.DrawText(24, 116, "2. Scan QR or open http://dsy.local", t.sky, 1);
+            c.DrawText(24, 129, "3. Upload/Download ROMs & saves!", t.textMuted, 1);
+            c.DrawText(24, 142, "No FTP app required.", t.emerald, 1);
 
-            c.DrawTextCentered(128, 169, "Wi-Fi credentials saved in /_pico/wifi.txt", t.textSubtle, 1);
+            c.DrawTextCentered(128, 168, "Press X to change Wi-Fi   |   B: Hub", t.textSubtle, 1);
         }
 
         if (app.menuOpen)
@@ -962,9 +1036,44 @@ namespace
     // -------------------------------------------------------------------------
     // Actions
     // -------------------------------------------------------------------------
-    void OpenWifiScanner(AppState& app)
+    void StopDropServer(AppState& app)
     {
-        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
+        if (app.server.IsRunning())
+        {
+            app.server.Stop();
+            app.mdns.Stop();
+        }
+    }
+
+    bool StartDropServer(AppState& app, bool showToast)
+    {
+        const auto& t = ActiveTheme(app);
+        if (!app.wifi.IsConnected() || !app.fatOk) return false;
+        if (app.server.IsRunning()) return true;
+
+        if (app.server.Start(80))
+        {
+            app.mdns.Start("dsy.local", app.wifi.GetIpNetOrder());
+            std::string ipUrl = "http://" + app.wifi.GetIpString();
+            if (ipUrl != app.dropQrUrl)
+            {
+                app.dropQr.Encode(ipUrl.c_str());
+                app.dropQrUrl = ipUrl;
+            }
+            app.dropUserStopped = false;
+            if (showToast)
+                ShowToast(app, "Ready: http://dsy.local or scan QR", t.emerald, 200);
+            return true;
+        }
+        if (showToast)
+            ShowToast(app, "Could not start server", t.rose);
+        return false;
+    }
+
+    void OpenWifiScanner(AppState& app, ScreenMode returnTo = ScreenMode::Hub)
+    {
+        StopDropServer(app);
+        app.wifiReturnMode = returnTo;
         app.mode = ScreenMode::WifiScan;
         app.scannedAps.clear();
         app.apSel = 0;
@@ -1049,7 +1158,7 @@ namespace
             ShowToast(app, "Open Wi-Fi Setup to connect!", t.gold);
             return;
         }
-        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
+        StopDropServer(app);
 
         std::string err;
         bool ok = RunOtaJobOnWorker(app, -1, topC, botC, err);
@@ -1081,10 +1190,10 @@ namespace
         if (idx < 0 || idx >= static_cast<int>(app.pkgs.size())) return;
         if (!app.wifi.IsConnected())
         {
-            OpenWifiScanner(app);
+            OpenWifiScanner(app, ScreenMode::Hub);
             return;
         }
-        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
+        StopDropServer(app);
 
         std::string err;
         bool ok = RunOtaJobOnWorker(app, idx, topC, botC, err);
@@ -1100,7 +1209,7 @@ namespace
         const auto& t = ActiveTheme(app);
         if (!app.wifi.IsConnected())
         {
-            OpenWifiScanner(app);
+            OpenWifiScanner(app, ScreenMode::Hub);
             return;
         }
         int totalUpd = CountAvailableUpdates(app);
@@ -1110,7 +1219,7 @@ namespace
             return;
         }
 
-        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
+        StopDropServer(app);
         int okCount = 0;
         std::string lastErr;
         for (size_t i = 0; i < app.pkgs.size(); ++i)
@@ -1135,12 +1244,102 @@ namespace
         }
     }
 
-    void EnsureCoversScanned(AppState& app, bool force = false)
+    struct CoverScanCtx
+    {
+        AppState* app = nullptr;
+        CoverScanSummary summary;
+    };
+
+    int CoverScanWorkerEntry(void* arg)
+    {
+        auto* ctx = static_cast<CoverScanCtx*>(arg);
+        ctx->summary = CoverDownloader::ScanRoms(ctx->app->coverItems, &ctx->app->coverScanProg);
+        return 0;
+    }
+
+    void RunScanCoversAsync(AppState& app, bool force, Canvas& topC, Canvas& botC)
     {
         if (!app.fatOk) return;
         if (app.coversScanned && !force) return;
-        app.coverSum = CoverDownloader::ScanRoms(app.coverItems);
-        app.coversScanned = true;
+
+        app.coverScanBusy = true;
+        app.otaAnimTick = 0;
+        app.coverScanProg.scannedFiles = 0;
+        app.coverScanProg.retailFound = 0;
+        app.coverScanProg.cancelRequested = false;
+
+        CoverScanCtx ctx;
+        ctx.app = &app;
+
+        cothread_t tid = cothread_create_manual(CoverScanWorkerEntry, &ctx, gOtaWorkerStack, sizeof(gOtaWorkerStack), 0);
+        if (tid < 0)
+        {
+            // Fallback synchronous scan only if thread creation somehow failed
+            app.coverSum = CoverDownloader::ScanRoms(app.coverItems, nullptr);
+            app.coversScanned = true;
+            app.coverScanBusy = false;
+            return;
+        }
+
+        while (!cothread_has_joined(tid))
+        {
+            ++app.otaAnimTick;
+            DrawTopScreen(topC, app);
+            DrawBottomScreen(botC, app);
+            FlushScreens();
+
+            scanKeys();
+            uint32_t down = keysDown();
+            bool cancelTap = false;
+            if (down & KEY_TOUCH)
+            {
+                touchPosition tp{};
+                touchRead(&tp);
+                if (Rect{70, 102, 116, 26}.Contains(tp.px, tp.py)) cancelTap = true;
+            }
+            if ((down & KEY_B) || cancelTap)
+            {
+                app.coverScanProg.cancelRequested = true;
+            }
+        }
+
+        cothread_delete(tid);
+        app.coverScanBusy = false;
+
+        if (app.coverScanProg.cancelRequested)
+        {
+            app.coversScanned = false;
+            ShowToast(app, "Scan cancelled", ActiveTheme(app).textMuted);
+        }
+        else
+        {
+            app.coverSum = ctx.summary;
+            app.coversScanned = true;
+        }
+    }
+
+    void OpenCoversScreen(AppState& app, Canvas& topC, Canvas& botC)
+    {
+        StopDropServer(app);
+        app.mode = ScreenMode::Covers;
+        if (!app.coversScanned)
+        {
+            RunScanCoversAsync(app, false, topC, botC);
+            if (!app.coversScanned) app.mode = ScreenMode::Hub;
+        }
+    }
+
+    void OpenWifiDropScreen(AppState& app)
+    {
+        if (!app.wifi.IsConnected() && !IsWifiConnecting(app))
+        {
+            OpenWifiScanner(app, ScreenMode::WifiDrop);
+            return;
+        }
+        app.mode = ScreenMode::WifiDrop;
+        app.dropUserStopped = false;
+        if (app.wifi.IsConnected())
+            StartDropServer(app, true);
     }
 
     struct CoverJobCtx
@@ -1164,10 +1363,13 @@ namespace
         const auto& t = ActiveTheme(app);
         if (!app.wifi.IsConnected())
         {
-            OpenWifiScanner(app);
+            OpenWifiScanner(app, ScreenMode::Covers);
             return;
         }
-        EnsureCoversScanned(app, false);
+        if (!app.coversScanned)
+            RunScanCoversAsync(app, false, topC, botC);
+        if (!app.coversScanned) return; // scan was cancelled
+
         if (app.coverSum.totalRoms == 0)
         {
             ShowToast(app, "No retail .nds in " + app.coverSum.folder, t.rose);
@@ -1179,7 +1381,7 @@ namespace
             return;
         }
 
-        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
+        StopDropServer(app);
 
         app.coverBusy = true;
         app.otaAnimTick = 0;
@@ -1227,7 +1429,6 @@ namespace
         cothread_delete(tid);
         app.coverBusy = false;
 
-        // Refresh counts immediately
         app.coverSum.haveCovers = 0;
         app.coverSum.missingCovers = 0;
         for (const auto& it : app.coverItems)
@@ -1255,32 +1456,18 @@ namespace
         const auto& t = ActiveTheme(app);
         if (app.server.IsRunning())
         {
-            app.server.Stop();
-            app.mdns.Stop();
+            StopDropServer(app);
+            app.dropUserStopped = true;
             ShowToast(app, "Wi-Fi Drop stopped", t.textMuted);
         }
         else
         {
             if (!app.wifi.IsConnected())
             {
-                OpenWifiScanner(app);
+                OpenWifiScanner(app, ScreenMode::WifiDrop);
                 return;
             }
-            if (app.server.Start(80))
-            {
-                app.mdns.Start("dsy.local", app.wifi.GetIpNetOrder());
-                std::string ipUrl = "http://" + app.wifi.GetIpString();
-                if (ipUrl != app.dropQrUrl)
-                {
-                    app.dropQr.Encode(ipUrl.c_str());
-                    app.dropQrUrl = ipUrl;
-                }
-                ShowToast(app, "Ready: http://dsy.local or scan QR", t.emerald, 220);
-            }
-            else
-            {
-                ShowToast(app, "Could not start server", t.rose);
-            }
+            StartDropServer(app, true);
         }
     }
 
@@ -1294,12 +1481,13 @@ namespace
         else if (row == 1)
         {
             app.menuOpen = false;
-            OpenWifiScanner(app);
+            OpenWifiScanner(app, app.mode);
         }
         else if (row == 2)
         {
             app.menuOpen = false;
-            app.tab = Tab::Updates;
+            StopDropServer(app);
+            app.mode = ScreenMode::Hub;
             RunCheckUpdates(app, topC, botC, false);
         }
         else if (row == 3)
@@ -1310,7 +1498,8 @@ namespace
 
     void SubmitWifiPassword(AppState& app)
     {
-        app.mode = ScreenMode::Main;
+        app.mode = app.wifiReturnMode;
+        app.dropUserStopped = false;
         app.autoChecked = false;
         app.wifi.ConnectToScannedAp(app.targetAp.rawIndex, app.passInput, true);
         ShowToast(app, "Connecting to " + app.targetAp.ssid + "...", ActiveTheme(app).sky);
@@ -1369,7 +1558,6 @@ namespace
             return;
         }
 
-        // Full D-Pad cursor navigation across all 5 keyboard rows!
         if (rep & KEY_LEFT)
         {
             int len = KbRowLen(app.kbRow);
@@ -1385,7 +1573,6 @@ namespace
             int oldLen = KbRowLen(app.kbRow);
             app.kbRow = (rep & KEY_DOWN) ? ((app.kbRow + 1) % 5) : ((app.kbRow + 4) % 5);
             int newLen = KbRowLen(app.kbRow);
-            // Map column proportionally so moving between 10-key and 4-key rows feels natural
             if (oldLen > 1 && newLen > 1)
                 app.kbCol = (app.kbCol * (newLen - 1) + (oldLen - 1) / 2) / (oldLen - 1);
             else
@@ -1399,14 +1586,11 @@ namespace
 
         if (!tapped) return;
 
-        // Top-right Cancel
         if (Rect{190, 0, 66, 24}.Contains(tx, ty))
         {
             app.mode = ScreenMode::WifiScan;
             return;
         }
-
-        // Row 0
         if (ty >= 53 && ty < 77 && tx >= 3)
         {
             int col = (tx - 3) / 25;
@@ -1417,7 +1601,6 @@ namespace
             }
             return;
         }
-        // Row 1
         if (ty >= 80 && ty < 104 && tx >= 3)
         {
             int col = (tx - 3) / 25;
@@ -1428,7 +1611,6 @@ namespace
             }
             return;
         }
-        // Row 2
         if (ty >= 107 && ty < 131 && tx >= 15)
         {
             int col = (tx - 15) / 25;
@@ -1439,10 +1621,9 @@ namespace
             }
             return;
         }
-        // Row 3
         if (ty >= 134 && ty < 158)
         {
-            if (Rect{3, 134, 36, 24}.Contains(tx, ty)) { app.kbRow = 3; app.kbCol = 0; ActivateKeyboardKey(app, 3, 0); return; }
+            if (Rect{3, 134, 36, 24}.Contains(tx, ty))   { app.kbRow = 3; app.kbCol = 0; ActivateKeyboardKey(app, 3, 0); return; }
             if (Rect{212, 134, 41, 24}.Contains(tx, ty)) { app.kbRow = 3; app.kbCol = 8; ActivateKeyboardKey(app, 3, 8); return; }
             if (tx >= 42 && tx < 210)
             {
@@ -1455,7 +1636,6 @@ namespace
                 return;
             }
         }
-        // Row 4
         if (ty >= 162 && ty < 186)
         {
             if (Rect{4, 162, 42, 24}.Contains(tx, ty))   { app.kbRow = 4; app.kbCol = 0; ActivateKeyboardKey(app, 4, 0); return; }
@@ -1476,14 +1656,13 @@ namespace
         }
 
         app.targetAp = ap;
-        if (ap.security == 0) // OPEN network: connect immediately!
+        if (ap.security == 0)
         {
             app.passInput.clear();
             SubmitWifiPassword(app);
             return;
         }
 
-        // Pre-fill existing password if SSID matches /_pico/wifi.txt
         std::string savedSsid, savedPass;
         if (SdStorage::ReadOptionalWifiConfig(savedSsid, savedPass) && savedSsid == ap.ssid)
             app.passInput = savedPass;
@@ -1494,6 +1673,16 @@ namespace
         app.kbRow = 1;
         app.kbCol = 0;
         app.mode = ScreenMode::WifiPassword;
+    }
+
+    void ActivateHubTile(AppState& app, int idx, Canvas& topC, Canvas& botC)
+    {
+        if (idx < static_cast<int>(app.pkgs.size()))
+            RunInstallPackage(app, idx, topC, botC);
+        else if (idx == 4)
+            OpenCoversScreen(app, topC, botC);
+        else if (idx == 5)
+            OpenWifiDropScreen(app);
     }
 
     void HandleInput(AppState& app, uint32_t down, uint32_t rep, bool tapped, int tx, int ty,
@@ -1507,13 +1696,13 @@ namespace
 
         if (app.mode == ScreenMode::WifiScan)
         {
-            if (down & KEY_B || (tapped && Rect{190, 0, 66, 24}.Contains(tx, ty)))
+            if ((down & KEY_B) || (tapped && Rect{190, 0, 66, 24}.Contains(tx, ty)))
             {
-                app.mode = ScreenMode::Main;
+                app.mode = ScreenMode::Hub;
                 if (!app.wifi.IsConnected()) app.wifi.StartConnect();
                 return;
             }
-            if (down & KEY_Y || (tapped && Rect{132, 163, 116, 23}.Contains(tx, ty)))
+            if ((down & KEY_Y) || (tapped && Rect{132, 163, 116, 23}.Contains(tx, ty)))
             {
                 app.wifi.StartApScan();
                 app.scannedAps.clear();
@@ -1540,7 +1729,7 @@ namespace
                         else app.apSel = idx;
                     }
                 }
-                if (down & KEY_A || (tapped && Rect{8, 163, 116, 23}.Contains(tx, ty)))
+                if ((down & KEY_A) || (tapped && Rect{8, 163, 116, 23}.Contains(tx, ty)))
                 {
                     SelectScannedAp(app);
                 }
@@ -1585,32 +1774,22 @@ namespace
             return;
         }
 
-        // Top 3-tab bar touch hits
-        if (tapped && ty < 25)
-        {
-            if (Rect{6, 4, 62, 17}.Contains(tx, ty))   { app.tab = Tab::Updates; return; }
-            if (Rect{72, 4, 58, 17}.Contains(tx, ty))  { app.tab = Tab::Covers; EnsureCoversScanned(app); return; }
-            if (Rect{134, 4, 58, 17}.Contains(tx, ty)) { app.tab = Tab::WifiDrop; return; }
-            if (Rect{196, 2, 56, 21}.Contains(tx, ty)) { app.menuOpen = true; app.menuSel = 0; return; }
-        }
-
-        if (down & KEY_R)
-        {
-            app.tab = static_cast<Tab>((static_cast<int>(app.tab) + 1) % 3);
-            if (app.tab == Tab::Covers) EnsureCoversScanned(app);
-            return;
-        }
-        if (down & KEY_L)
-        {
-            app.tab = static_cast<Tab>((static_cast<int>(app.tab) + 2) % 3);
-            if (app.tab == Tab::Covers) EnsureCoversScanned(app);
-            return;
-        }
-
         if (!app.fatOk) return;
 
-        if (app.tab == Tab::Updates)
+        if (app.mode == ScreenMode::Hub)
         {
+            // Top bar touch: Wi-Fi Setup pill (left) + Menu (right)
+            if (tapped && ty < 25)
+            {
+                if (Rect{6, 2, 186, 21}.Contains(tx, ty))  { OpenWifiScanner(app, ScreenMode::Hub); return; }
+                if (Rect{196, 2, 56, 21}.Contains(tx, ty)) { app.menuOpen = true; app.menuSel = 0; return; }
+            }
+
+            // Instant hardware shortcuts from Hub!
+            if (down & KEY_R) { OpenWifiDropScreen(app); return; }
+            if (down & KEY_L) { OpenCoversScreen(app, topC, botC); return; }
+            if (down & KEY_X) { OpenWifiScanner(app, ScreenMode::Hub); return; }
+
             // 3x2 grid navigation (0..5)
             if (rep & KEY_RIGHT) app.gridSel = (app.gridSel + 1) % 6;
             if (rep & KEY_LEFT)  app.gridSel = (app.gridSel + 5) % 6;
@@ -1629,21 +1808,15 @@ namespace
                     {
                         int idx = row * 3 + col;
                         if (idx == app.gridSel)
-                        {
-                            if (idx == 5) OpenWifiScanner(app);
-                            else RunInstallPackage(app, idx, topC, botC);
-                        }
+                            ActivateHubTile(app, idx, topC, botC);
                         else
-                        {
                             app.gridSel = idx;
-                        }
                         return;
                     }
                 }
                 else if (Rect{8, 162, 116, 24}.Contains(tx, ty))
                 {
-                    if (app.gridSel == 5) OpenWifiScanner(app);
-                    else RunInstallPackage(app, app.gridSel, topC, botC);
+                    ActivateHubTile(app, app.gridSel, topC, botC);
                     return;
                 }
                 else if (Rect{132, 162, 116, 24}.Contains(tx, ty))
@@ -1653,39 +1826,50 @@ namespace
                 }
             }
 
-            if (down & KEY_A)
-            {
-                if (app.gridSel == 5) OpenWifiScanner(app);
-                else RunInstallPackage(app, app.gridSel, topC, botC);
-            }
+            if (down & KEY_A) ActivateHubTile(app, app.gridSel, topC, botC);
             if (down & KEY_Y) RunUpdateAll(app, topC, botC);
-            if (down & KEY_X)
-            {
-                if (!app.wifi.IsConnected()) OpenWifiScanner(app);
-                else RunCheckUpdates(app, topC, botC, false);
-            }
         }
-        else if (app.tab == Tab::Covers)
+        else if (app.mode == ScreenMode::Covers)
         {
+            if ((down & KEY_B) || (tapped && Rect{190, 0, 66, 24}.Contains(tx, ty)))
+            {
+                app.mode = ScreenMode::Hub;
+                return;
+            }
             if (tapped)
             {
-                if (Rect{18, 36, 220, 32}.Contains(tx, ty)) { RunDownloadCovers(app, false, topC, botC); return; }
-                if (Rect{18, 76, 220, 26}.Contains(tx, ty)) { RunDownloadCovers(app, true, topC, botC); return; }
+                if (Rect{18, 34, 220, 32}.Contains(tx, ty))  { RunDownloadCovers(app, false, topC, botC); return; }
+                if (Rect{18, 72, 220, 26}.Contains(tx, ty))  { RunDownloadCovers(app, true, topC, botC); return; }
+                if (Rect{18, 104, 220, 24}.Contains(tx, ty))
+                {
+                    RunScanCoversAsync(app, true, topC, botC);
+                    if (app.coversScanned) ShowToast(app, "Rescanned " + app.coverSum.folder, ActiveTheme(app).text);
+                    return;
+                }
             }
             if (down & KEY_A) RunDownloadCovers(app, false, topC, botC);
             if (down & KEY_Y) RunDownloadCovers(app, true, topC, botC);
             if (down & KEY_X)
             {
-                EnsureCoversScanned(app, true);
-                ShowToast(app, "Rescanned " + app.coverSum.folder, ActiveTheme(app).text);
+                RunScanCoversAsync(app, true, topC, botC);
+                if (app.coversScanned) ShowToast(app, "Rescanned " + app.coverSum.folder, ActiveTheme(app).text);
             }
         }
-        else
+        else // ScreenMode::WifiDrop
         {
-            if (tapped && Rect{28, 38, 200, 32}.Contains(tx, ty))
+            if ((down & KEY_B) || (tapped && Rect{190, 0, 66, 24}.Contains(tx, ty)))
+            {
+                StopDropServer(app);
+                app.mode = ScreenMode::Hub;
+                return;
+            }
+            if (tapped && Rect{24, 36, 208, 32}.Contains(tx, ty))
+            {
                 ToggleDropServer(app);
+                return;
+            }
             if (down & KEY_A) ToggleDropServer(app);
-            if (down & KEY_X && !app.wifi.IsConnected()) OpenWifiScanner(app);
+            if (down & KEY_X) OpenWifiScanner(app, ScreenMode::WifiDrop);
         }
     }
 }
@@ -1727,6 +1911,13 @@ int main(int argc, char** argv)
     // NOTE: curl_global_init() is called lazily AFTER Wi-Fi / lwIP is connected!
     app.wifi.StartConnect();
 
+    // First-time smart Wi-Fi flow: if no saved /_pico/wifi.txt and no console WFC slots,
+    // immediately open the 2.4GHz Wi-Fi Scanner so the user connects on step 1!
+    if (app.wifi.GetState() == WifiState::Failed)
+    {
+        OpenWifiScanner(app, ScreenMode::Hub);
+    }
+
     while (app.running)
     {
         ++app.cursorBlink;
@@ -1744,15 +1935,22 @@ int main(int argc, char** argv)
             }
         }
 
-        // Auto-fetch updates.json once right after Wi-Fi connects!
-        if (app.mode == ScreenMode::Main && app.wifi.IsConnected() && app.fatOk && !app.autoChecked)
+        // Auto-fetch updates.json once right after Wi-Fi connects (when on Hub)
+        if (app.mode == ScreenMode::Hub && app.wifi.IsConnected() && app.fatOk && !app.autoChecked)
         {
             app.autoChecked = true;
             RunCheckUpdates(app, topCanvas, botCanvas, true);
         }
 
+        // Auto-start Wi-Fi Drop server as soon as Wi-Fi connects if user is waiting on WifiDrop screen
+        if (app.mode == ScreenMode::WifiDrop && app.wifi.IsConnected() && app.fatOk &&
+            !app.server.IsRunning() && !app.dropUserStopped)
+        {
+            StartDropServer(app, true);
+        }
+
         // Non-blocking poll for mDNS (http://dsy.local) and Browser Wi-Fi Drop when active
-        if (app.mode == ScreenMode::Main && app.server.IsRunning() && app.wifi.IsConnected())
+        if (app.mode == ScreenMode::WifiDrop && app.server.IsRunning() && app.wifi.IsConnected())
         {
             app.mdns.Poll();
             app.server.Poll([&](const DropTransferState& st) {
@@ -1788,8 +1986,7 @@ int main(int argc, char** argv)
     topCanvas.DrawTextCentered(128, 92, "Closing Wi-Fi & returning...", t.textMuted, 1);
     FlushScreens();
 
-    app.mdns.Stop();
-    app.server.Stop();
+    StopDropServer(app);
     OtaUpdater::GlobalCleanup();
     app.wifi.Shutdown();
     return 0;

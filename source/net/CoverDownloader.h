@@ -22,6 +22,13 @@ namespace net
         int missingCovers = 0;
     };
 
+    struct CoverScanProgress
+    {
+        volatile int scannedFiles = 0;
+        volatile int retailFound = 0;
+        volatile bool cancelRequested = false;
+    };
+
     struct CoverProgress
     {
         volatile int current = 0;
@@ -48,7 +55,8 @@ namespace net
     class CoverDownloader
     {
     public:
-        static CoverScanSummary ScanRoms(std::vector<RomCoverItem>& outItems);
+        static CoverScanSummary ScanRoms(std::vector<RomCoverItem>& outItems,
+                                         CoverScanProgress* scanProg = nullptr);
 
         // Downloads missing (or all) DS box art from GameTDB using a single persistent HTTPS keep-alive handle,
         // converts to 128x96 8bpp BMP (13,366 bytes), and saves atomically to /_pico/covers/nds/<GAMECODE>.bmp.

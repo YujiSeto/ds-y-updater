@@ -17,6 +17,7 @@ namespace ui
         Upload,
         Warn,
         Folder,
+        Cover,
         Count
     };
 
@@ -220,6 +221,24 @@ namespace ui
             "................",
             "................",
         };
+        static const char* const kCover[16] = {
+            "................",
+            "..WWWWWWWWWWWW..",
+            "..WBBWBBBBBBBW..",
+            "..WBBWBBBBBBBW..",
+            "..WBBWBWWWWWBW..",
+            "..WBBWBWGGWWBW..",
+            "..WBBWBWGGWWBW..",
+            "..WBBWBWWWWWBW..",
+            "..WBBWBBBBBBBW..",
+            "..WBBWEEEEEEEW..",
+            "..WBBWEEEEEEEW..",
+            "..WBBWBBBBBBBW..",
+            "..WBBWBBBBBBBW..",
+            "..WWWWWWWWWWWW..",
+            "................",
+            "................",
+        };
 
         switch (id)
         {
@@ -234,6 +253,7 @@ namespace ui
             case SpriteId::Upload:   return kUpload;
             case SpriteId::Warn:     return kWarn;
             case SpriteId::Folder:   return kFolder;
+            case SpriteId::Cover:    return kCover;
             default:                 return kCloud;
         }
     }

@@ -87,10 +87,16 @@ namespace net
         }
     }
 
-    CoverScanSummary CoverDownloader::ScanRoms(std::vector<RomCoverItem>& outItems)
+    CoverScanSummary CoverDownloader::ScanRoms(std::vector<RomCoverItem>& outItems,
+                                               CoverScanProgress* scanProg)
     {
         outItems.clear();
         CoverScanSummary sum;
+        if (scanProg)
+        {
+            scanProg->scannedFiles = 0;
+            scanProg->retailFound = 0;
+        }
 
         // Detect games folder (prefer /_pico/config.json -> /roms -> /games -> /nds -> /)
         std::string pref = SdStorage::LoadGamesFolderFromPicoConfig();
@@ -115,10 +121,14 @@ namespace net
         std::set<std::string> seenCodes;
         while (dirent* ent = readdir(d))
         {
+            if (scanProg && scanProg->cancelRequested) break;
             if (ent->d_name[0] == '.') continue;
             std::string fname = ent->d_name;
             if (!EndsWithNoCase(fname, ".nds")) continue;
             if (fname == "_picoboot.nds") continue;
+
+            if (scanProg) ++scanProg->scannedFiles;
+            cothread_yield();
 
             std::string fullPath = (chosenDir.back() == '/') ? (chosenDir + fname) : (chosenDir + "/" + fname);
             FILE* f = std::fopen(fullPath.c_str(), "rb");
@@ -149,6 +159,8 @@ namespace net
             std::memcpy(item.gameCode, code, 5);
             item.hasCover = HasExistingCover(code, fname);
             outItems.push_back(item);
+            if (scanProg) ++scanProg->retailFound;
+            cothread_yield();
         }
         closedir(d);
 
@@ -197,7 +209,7 @@ namespace net
         // Single persistent HTTP/1.1 Keep-Alive TLS 1.2 session to art.gametdb.com!
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 4L);
-        curl_easy_setopt(curl, CURLOPT_USERAGENT, "DSYUpdater/1.4 (Nintendo DSi; BlocksDS)");
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "DSYUpdater/1.5 (Nintendo DSi; BlocksDS)");
         curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
         curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);

@@ -90,7 +90,7 @@ namespace net
             curl_easy_setopt(curl, CURLOPT_URL, url);
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
-            curl_easy_setopt(curl, CURLOPT_USERAGENT, "DSYUpdater/1.3 (Nintendo DSi; BlocksDS)");
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, "DSYUpdater/1.5 (Nintendo DSi; BlocksDS)");
 
             // Force IPv4 (avoids IPv6 Happy Eyeballs stalls on link-local DSi netif)
             curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);

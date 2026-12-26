@@ -4,26 +4,25 @@
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/YujiSeto)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-yujiseto-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/yujiseto)
 
-**DS Y Updater** is the minimalist **OTA GitHub Updater & Browser Wi-Fi Drop** companion app for **[DS Y Launcher](https://yujiseto.github.io/ds-y-launcher/)** on **DSpico** flashcards (Nintendo DSi & 3DS family in native DSi WPA2 mode, plus DS/DS Lite with Open/WEP Wi-Fi).
+**DS Y Updater** is the minimalist **All-in-One OTA Updater, DS Box Art Downloader & Browser Wi-Fi Drop** companion app for **[DS Y Launcher](https://yujiseto.github.io/ds-y-launcher/)** on **DSpico** flashcards (Nintendo DSi & 3DS family in native DSi WPA2 mode, plus DS/DS Lite with Open/WEP Wi-Fi).
 
-Update your entire DSpico software suite directly on the console over Wi-Fi — **without removing the microSD card!**
+Update your DSpico suite, download game box art, and transfer ROMs/saves over Wi-Fi — **without ever removing your microSD card!**
 
 ---
 
 ## Features
 
-- **Native DSi WPA2 Wi-Fi + Built-in Wi-Fi Setup (`dswifi` + `libcurl` + `mbedTLS`):** Auto-connects via your 3DS/DSi System Settings or `/_pico/wifi.txt`, AND includes an **in-app 2.4GHz Wi-Fi Scanner + Touch QWERTY Keyboard** so you can pick your network and save its password directly on the console!
-- **Real 32×32 Tool Icons (3×2 Grid):** Reads the real banner icon straight from every installed `.nds` tool (`_picoboot.nds`, `DSYCheckpoint.nds`, `DSYUpdater.nds`, `PKTool.nds`, `TwilightBoxart.nds`) alongside a dedicated **Wi-Fi Setup** tile.
-- **1-Tap GitHub Releases OTA Updates:**
+- **Unified 3×2 Hub Layout (Zero Tabs):** All 6 core features in one minimalist home screen — **DS Y Launcher**, **DS Y Checkpoint**, **DS Y Updater**, **PKTool**, **Covers** (Box Art Downloader), and **Wi-Fi Drop** — with real 32×32 NDS banner icons read directly from your installed tools.
+- **Smart First-Launch Wi-Fi + Always-Accessible Wi-Fi Pill:** Automatically opens the in-app **2.4GHz Wi-Fi Scanner + D-Pad/Touch QWERTY Keyboard** on first launch if no Wi-Fi is saved (`/_pico/wifi.txt`), then auto-connects silently on every future launch. Tap the top Wi-Fi status pill or press **`X`** anytime to switch networks!
+- **1-Tap GitHub Releases OTA Updates + Atomic NDS CRC-16 Verification:**
   - **DS Y Launcher** (`/_picoboot.nds`)
   - **DS Y Checkpoint** (`/_pico/tools/DSYCheckpoint.nds`)
   - **DS Y Updater** (`/_pico/tools/DSYUpdater.nds` — self-update!)
   - **PKTool** (`/_pico/tools/PKTool.nds`)
-  - **TwilightBoxart** (`/_pico/tools/TwilightBoxart.nds`)
-- **Bulletproof Atomic Installs + NDS CRC-16 Verification:** Every `.nds` download streams to a temporary `.tmp` file, verifies the official Nintendo DS **Header CRC-16** and ARM9/ARM7 section bounds before replacing the installed file, and supports instant **`B`** cancel without touching your working installation.
-- **Built-in DS Box Art Cover Downloader (`Covers` tab):** Scans `/roms` by 4-character GameID (works even on renamed or PT-BR translated ROMs!), downloads box art from **GameTDB** over a single persistent HTTPS Keep-Alive connection, converts on-device using bilinear scaling + **256-color Median-Cut** into exact 13,366-byte `128×96` 8bpp BMPs at `/_pico/covers/nds/<ID>.bmp` (with live thumbnail preview on the top screen!).
-- **Built-in Browser Wi-Fi Drop (`http://dsy.local` + QR Code):** Switch to the **`Wi-Fi Drop`** tab, start the embedded HTTP server on port `80`, and either scan the **on-screen QR Code** with your phone camera or open **`http://dsy.local`** (via native RFC 6762 mDNS/Bonjour) or `http://<console-ip>` to upload/download ROMs, `.sav` files, cheats, and tools straight to your DSpico microSD!
-- **Minimalist DS Dark / DS Light UI:** Matches **DS Y Launcher** and **DS Y Checkpoint** (auto-inherits your launcher theme from `/_pico/config.json`).
+  - Streams to `.tmp`, verifies official Nintendo DS **Header CRC-16** and ARM9/ARM7 section bounds before replacing the file, and supports instant **`B`** cancel.
+- **Built-in DS Box Art Cover Downloader (Non-Blocking Async Scan):** Scans `/roms` in a background worker thread without freezing, matches every game by its 4-char retail **GameID** (works even on renamed or translated ROMs!), fetches art from **GameTDB** over a single persistent HTTPS Keep-Alive connection, and converts on-device using **256-color Median-Cut** into exact `128×96` 8bpp BMPs (`/_pico/covers/nds/<ID>.bmp`) with live thumbnail preview!
+- **Instant Browser Wi-Fi Drop (`http://dsy.local` + QR Code):** Tap **Wi-Fi Drop** or press **`R`** from the Hub to instantly start the embedded HTTP server + RFC 6762 mDNS (`http://dsy.local`) + scannable **QR Code** to upload/download ROMs and saves from your phone or computer — no FTP app required.
+- **Minimalist DS Dark / DS Light UI:** Matches **DS Y Launcher** and **DS Y Checkpoint** (auto-inherits your theme from `/_pico/config.json`).
 
 ---
 
@@ -33,7 +32,7 @@ Update your entire DSpico software suite directly on the console over Wi-Fi — 
 2. Place `DSYUpdater.nds` inside **`/_pico/tools/`** on your microSD card.
 3. Open **DS Y Launcher** → tap the **Tools (`🔧`)** button → launch **DS Y Updater**!
 
-*(Optional: If you prefer specifying a custom Wi-Fi SSID/password instead of using your 3DS/DSi system connection, create `/_pico/wifi.txt` with `SSID=YourNetwork` on line 1 and `PASS=YourPassword` on line 2.)*
+*(Already have DS Y Updater installed? Just open it on your DS/3DS and press **`Y`** to self-update over Wi-Fi!)*
 
 ---
 
@@ -41,14 +40,15 @@ Update your entire DSpico software suite directly on the console over Wi-Fi — 
 
 | Input | Action |
 |---|---|
-| **D-Pad / Stylus** | Select app · Tap tabs (`Updates` / `Wi-Fi Drop`) |
-| **L / R** | Switch between **Updates** and **Wi-Fi Drop** |
-| **A / Tap** | Install or update selected app · Start/Stop Wi-Fi Drop server |
-| **Y** | **Update All** available packages (or refresh if up to date) |
-| **X** | Re-check updates / Retry Wi-Fi |
-| **B** | Cancel active download safely · Close Menu |
+| **D-Pad / Stylus** | Navigate the 3×2 Hub · Tap top Wi-Fi pill or **Menu** |
+| **A / Tap** | Install/update selected app · Open **Covers** · Start **Wi-Fi Drop** |
+| **Y** | **Update All** apps (or **Wi-Fi Setup** when offline) |
+| **X** | Open **Wi-Fi Setup** (in Hub / Wi-Fi Drop) · Rescan `/roms` (in Covers) |
+| **R** | Instant jump straight into **Wi-Fi Drop** (`http://dsy.local` + QR) |
+| **L** | Instant jump straight into **DS Box Art Covers** |
+| **B** | Back to Hub · Cancel active scan or download safely · Close Menu |
 | **SELECT** | Toggle **DS Dark / DS Light** theme live |
-| **START** | Open / close **Menu** (Appearance, Check Updates, Reconnect Wi-Fi, Exit to Launcher) |
+| **START** | Open / close **Menu** (Appearance, Wi-Fi Setup, Check Updates, Exit to Launcher) |
 
 ---
 
@@ -59,8 +59,8 @@ Update your entire DSpico software suite directly on the console over Wi-Fi — 
 docker run --rm -v "$PWD":/work -w /work skylyrac/blocksds:slim-v2.1.0 sh -c \
   "wf-pacman -Sy --noconfirm blocksds-libcurl blocksds-mbedtls && make -j4"
 
-# Run host unit tests (NDS CRC-16 validator, manifest parser, path sanitizer)
-g++ -std=c++17 -Wall -Wextra -O2 -Isource tests/test_updater.cpp -o tests/test_updater && ./tests/test_updater
+# Run host unit tests (NDS CRC-16 validator, manifest parser, mDNS, QR V2, GameTDB BMP pipeline)
+g++ -std=c++17 -Wall -Wextra -O2 -Isource source/net/CoverImage.cpp tests/test_updater.cpp -o tests/test_updater && ./tests/test_updater
 ```
 
 ---
