@@ -291,19 +291,14 @@ namespace net
         if (!_initialized) return;
 
         Wifi_DisconnectAP();
-        Wifi_DisableWifi();
-
-        // CRITICAL: Wifi_Deinit() returns false until ARM7 finishes stopping Atheros SDIO / NTR Wi-Fi.
-        // We MUST loop until Wifi_Deinit() succeeds so ARM7 timers/IRQs are completely torn down
-        // before returning to DS Y Launcher via Pico Loader bootstub!
-        for (int tries = 0; tries < 180; ++tries)
-        {
+        for (int i = 0; i < 6; ++i)
             cothread_yield_irq(IRQ_VBLANK);
-            if (Wifi_Deinit())
-                break;
-        }
 
-        for (int i = 0; i < 4; ++i)
+        Wifi_DisableWifi();
+        // Give ARM7 time to execute Wifi_Stop() / wifi_card_deinit() cleanly.
+        // IMPORTANT: Never call Wifi_Deinit() when lwIP is active in BlocksDS v1.16,
+        // because wifi_lwip_deinit() intentionally invokes libndsCrash()!
+        for (int i = 0; i < 20; ++i)
             cothread_yield_irq(IRQ_VBLANK);
 
         _initialized = false;

@@ -78,6 +78,8 @@ namespace
         ScannedAp targetAp;
         std::string passInput;
         int kbPage = 0; // 0=lower, 1=upper, 2=symbols
+        int kbRow = 1;
+        int kbCol = 0;
         int cursorBlink = 0;
 
         bool autoChecked = false;
@@ -324,7 +326,7 @@ namespace
 
             c.DrawTextCentered(128, 179,
                                app.mode == ScreenMode::WifiScan ? "A: Select   Y: Rescan   B: Back"
-                                                                : "Tap keys   X: Backspace   START: Connect",
+                                                                : "D-Pad+A: Type  Y:Shift  X:Del  START:OK",
                                t.textSubtle, 1);
             return;
         }
@@ -489,6 +491,19 @@ namespace
     const char* kKbRow2[3] = { "asdfghjkl",  "ASDFGHJKL",  ";:'\",.<>?" };
     const char* kKbRow3[3] = { "zxcvbnm",    "ZXCVBNM",    "/~`!@#$" };
 
+    int KbRowLen(int row)
+    {
+        switch (row)
+        {
+            case 0: return 10;
+            case 1: return 10;
+            case 2: return 9;
+            case 3: return 9; // Shift + 7 chars + Del
+            case 4: return 4; // Sym, Space, Clr, OK
+            default: return 1;
+        }
+    }
+
     void DrawKeyboardScreen(Canvas& c, const AppState& app, const ThemePalette& t)
     {
         // Header
@@ -506,47 +521,61 @@ namespace
         c.DrawTextClipped(14, 34, 228, preview.c_str(), t.text, 1);
 
         int pg = app.kbPage;
-        auto drawKey = [&](int x, int y, int w, int h, const char* lbl, uint16_t fill, uint16_t border, uint16_t txt) {
-            c.DrawRoundedRect(x, y, w, h, 4, fill, border);
-            c.DrawTextCentered(x + w / 2, y + (h - 7) / 2, lbl, txt, 1);
+        auto drawKey = [&](int row, int col, int x, int y, int w, int h, const char* lbl,
+                           uint16_t fill, uint16_t border, uint16_t txt) {
+            bool sel = (app.kbRow == row && app.kbCol == col);
+            uint16_t f = sel ? t.cardSelected : fill;
+            uint16_t b = sel ? t.cardBorderSelected : border;
+            uint16_t tc = sel ? t.text : txt;
+            // Keep emerald OK highlighted cleanly even when selected
+            if (row == 4 && col == 3)
+            {
+                f = t.emerald;
+                b = sel ? t.cardBorderSelected : t.emerald;
+                tc = t.accentText;
+            }
+            c.DrawRoundedRect(x, y, w, h, 4, f, b);
+            if (sel)
+                c.DrawRoundedRect(x + 1, y + 1, w - 2, h - 2, 3, f, t.cardBorderSelected);
+            c.DrawTextCentered(x + w / 2, y + (h - 7) / 2, lbl, tc, 1);
         };
 
         // Row 0: 10 keys
         for (int i = 0; i < 10; ++i)
         {
             char s[2] = { kKbRow0[pg][i], '\0' };
-            drawKey(3 + i * 25, 53, 23, 24, s, t.card, t.cardBorder, t.text);
+            drawKey(0, i, 3 + i * 25, 53, 23, 24, s, t.card, t.cardBorder, t.text);
         }
         // Row 1: 10 keys
         for (int i = 0; i < 10; ++i)
         {
             char s[2] = { kKbRow1[pg][i], '\0' };
-            drawKey(3 + i * 25, 80, 23, 24, s, t.card, t.cardBorder, t.text);
+            drawKey(1, i, 3 + i * 25, 80, 23, 24, s, t.card, t.cardBorder, t.text);
         }
         // Row 2: 9 keys
         for (int i = 0; i < 9; ++i)
         {
             char s[2] = { kKbRow2[pg][i], '\0' };
-            drawKey(15 + i * 25, 107, 23, 24, s, t.card, t.cardBorder, t.text);
+            drawKey(2, i, 15 + i * 25, 107, 23, 24, s, t.card, t.cardBorder, t.text);
         }
         // Row 3: Shift + 7 keys + Del
         bool shiftOn = (pg == 1);
-        drawKey(3, 134, 36, 24, shiftOn ? "ABC" : "abc", shiftOn ? t.sky : t.pill, shiftOn ? t.sky : t.cardBorder,
+        drawKey(3, 0, 3, 134, 36, 24, shiftOn ? "ABC" : "abc", shiftOn ? t.sky : t.pill, shiftOn ? t.sky : t.cardBorder,
                 shiftOn ? t.accentText : t.text);
         for (int i = 0; i < 7; ++i)
         {
             char s[2] = { kKbRow3[pg][i], '\0' };
-            drawKey(42 + i * 24, 134, 22, 24, s, t.card, t.cardBorder, t.text);
+            drawKey(3, 1 + i, 42 + i * 24, 134, 22, 24, s, t.card, t.cardBorder, t.text);
         }
-        drawKey(212, 134, 41, 24, "Del", t.pill, t.cardBorder, t.rose);
+        drawKey(3, 8, 212, 134, 41, 24, "Del", t.pill, t.cardBorder, t.rose);
 
         // Row 4: Sym, Space, Clear, Connect/OK
         bool symOn = (pg == 2);
-        drawKey(4,   162, 42, 24, symOn ? "abc" : "#+=", symOn ? t.sky : t.pill, symOn ? t.sky : t.cardBorder,
+        drawKey(4, 0, 4,   162, 42, 24, symOn ? "abc" : "#+=", symOn ? t.sky : t.pill, symOn ? t.sky : t.cardBorder,
                 symOn ? t.accentText : t.text);
-        drawKey(50,  162, 96, 24, "Space", t.card, t.cardBorder, t.textMuted);
-        drawKey(150, 162, 42, 24, "Clr", t.pill, t.cardBorder, t.textMuted);
-        drawKey(196, 162, 56, 24, "OK", t.emerald, t.emerald, t.accentText);
+        drawKey(4, 1, 50,  162, 96, 24, "Space", t.card, t.cardBorder, t.textMuted);
+        drawKey(4, 2, 150, 162, 42, 24, "Clr", t.pill, t.cardBorder, t.textMuted);
+        drawKey(4, 3, 196, 162, 56, 24, "OK", t.emerald, t.emerald, t.accentText);
     }
 
     // -------------------------------------------------------------------------
@@ -993,7 +1022,32 @@ namespace
         ShowToast(app, "Connecting to " + app.targetAp.ssid + "...", ActiveTheme(app).sky);
     }
 
-    void HandleKeyboardInput(AppState& app, uint32_t down, bool tapped, int tx, int ty)
+    void ActivateKeyboardKey(AppState& app, int row, int col)
+    {
+        int pg = app.kbPage;
+        auto pushChar = [&](char ch) {
+            if (app.passInput.size() < 63) app.passInput.push_back(ch);
+        };
+
+        if (row == 0 && col >= 0 && col < 10)      pushChar(kKbRow0[pg][col]);
+        else if (row == 1 && col >= 0 && col < 10) pushChar(kKbRow1[pg][col]);
+        else if (row == 2 && col >= 0 && col < 9)  pushChar(kKbRow2[pg][col]);
+        else if (row == 3)
+        {
+            if (col == 0)      app.kbPage = (app.kbPage == 1) ? 0 : 1;
+            else if (col == 8) { if (!app.passInput.empty()) app.passInput.pop_back(); }
+            else if (col >= 1 && col <= 7) pushChar(kKbRow3[pg][col - 1]);
+        }
+        else if (row == 4)
+        {
+            if (col == 0)      app.kbPage = (app.kbPage == 2) ? 0 : 2;
+            else if (col == 1) pushChar(' ');
+            else if (col == 2) app.passInput.clear();
+            else if (col == 3) SubmitWifiPassword(app);
+        }
+    }
+
+    void HandleKeyboardInput(AppState& app, uint32_t down, uint32_t rep, bool tapped, int tx, int ty)
     {
         if (down & KEY_B)
         {
@@ -1005,11 +1059,50 @@ namespace
             SubmitWifiPassword(app);
             return;
         }
-        if ((down & KEY_X) && !app.passInput.empty())
+        if (down & KEY_Y)
+        {
+            app.kbPage = (app.kbPage == 1) ? 0 : 1;
+            return;
+        }
+        if (down & (KEY_L | KEY_R))
+        {
+            app.kbPage = (app.kbPage == 2) ? 0 : 2;
+            return;
+        }
+        if ((rep & KEY_X) && !app.passInput.empty())
         {
             app.passInput.pop_back();
             return;
         }
+
+        // Full D-Pad cursor navigation across all 5 keyboard rows!
+        if (rep & KEY_LEFT)
+        {
+            int len = KbRowLen(app.kbRow);
+            app.kbCol = (app.kbCol + len - 1) % len;
+        }
+        if (rep & KEY_RIGHT)
+        {
+            int len = KbRowLen(app.kbRow);
+            app.kbCol = (app.kbCol + 1) % len;
+        }
+        if (rep & (KEY_UP | KEY_DOWN))
+        {
+            int oldLen = KbRowLen(app.kbRow);
+            app.kbRow = (rep & KEY_DOWN) ? ((app.kbRow + 1) % 5) : ((app.kbRow + 4) % 5);
+            int newLen = KbRowLen(app.kbRow);
+            // Map column proportionally so moving between 10-key and 4-key rows feels natural
+            if (oldLen > 1 && newLen > 1)
+                app.kbCol = (app.kbCol * (newLen - 1) + (oldLen - 1) / 2) / (oldLen - 1);
+            else
+                app.kbCol = 0;
+        }
+        if (down & KEY_A)
+        {
+            ActivateKeyboardKey(app, app.kbRow, app.kbCol);
+            return;
+        }
+
         if (!tapped) return;
 
         // Top-right Cancel
@@ -1019,59 +1112,62 @@ namespace
             return;
         }
 
-        int pg = app.kbPage;
-        auto pushChar = [&](char ch) {
-            if (app.passInput.size() < 63) app.passInput.push_back(ch);
-        };
-
         // Row 0
         if (ty >= 53 && ty < 77 && tx >= 3)
         {
             int col = (tx - 3) / 25;
-            if (col >= 0 && col < 10 && ((tx - 3) % 25) < 23) pushChar(kKbRow0[pg][col]);
+            if (col >= 0 && col < 10 && ((tx - 3) % 25) < 23)
+            {
+                app.kbRow = 0; app.kbCol = col;
+                ActivateKeyboardKey(app, 0, col);
+            }
             return;
         }
         // Row 1
         if (ty >= 80 && ty < 104 && tx >= 3)
         {
             int col = (tx - 3) / 25;
-            if (col >= 0 && col < 10 && ((tx - 3) % 25) < 23) pushChar(kKbRow1[pg][col]);
+            if (col >= 0 && col < 10 && ((tx - 3) % 25) < 23)
+            {
+                app.kbRow = 1; app.kbCol = col;
+                ActivateKeyboardKey(app, 1, col);
+            }
             return;
         }
         // Row 2
         if (ty >= 107 && ty < 131 && tx >= 15)
         {
             int col = (tx - 15) / 25;
-            if (col >= 0 && col < 9 && ((tx - 15) % 25) < 23) pushChar(kKbRow2[pg][col]);
+            if (col >= 0 && col < 9 && ((tx - 15) % 25) < 23)
+            {
+                app.kbRow = 2; app.kbCol = col;
+                ActivateKeyboardKey(app, 2, col);
+            }
             return;
         }
         // Row 3
         if (ty >= 134 && ty < 158)
         {
-            if (Rect{3, 134, 36, 24}.Contains(tx, ty))
-            {
-                app.kbPage = (app.kbPage == 1) ? 0 : 1;
-                return;
-            }
-            if (Rect{212, 134, 41, 24}.Contains(tx, ty))
-            {
-                if (!app.passInput.empty()) app.passInput.pop_back();
-                return;
-            }
+            if (Rect{3, 134, 36, 24}.Contains(tx, ty)) { app.kbRow = 3; app.kbCol = 0; ActivateKeyboardKey(app, 3, 0); return; }
+            if (Rect{212, 134, 41, 24}.Contains(tx, ty)) { app.kbRow = 3; app.kbCol = 8; ActivateKeyboardKey(app, 3, 8); return; }
             if (tx >= 42 && tx < 210)
             {
                 int col = (tx - 42) / 24;
-                if (col >= 0 && col < 7 && ((tx - 42) % 24) < 22) pushChar(kKbRow3[pg][col]);
+                if (col >= 0 && col < 7 && ((tx - 42) % 24) < 22)
+                {
+                    app.kbRow = 3; app.kbCol = 1 + col;
+                    ActivateKeyboardKey(app, 3, 1 + col);
+                }
                 return;
             }
         }
         // Row 4
         if (ty >= 162 && ty < 186)
         {
-            if (Rect{4, 162, 42, 24}.Contains(tx, ty)) { app.kbPage = (app.kbPage == 2) ? 0 : 2; return; }
-            if (Rect{50, 162, 96, 24}.Contains(tx, ty)) { pushChar(' '); return; }
-            if (Rect{150, 162, 42, 24}.Contains(tx, ty)) { app.passInput.clear(); return; }
-            if (Rect{196, 162, 56, 24}.Contains(tx, ty)) { SubmitWifiPassword(app); return; }
+            if (Rect{4, 162, 42, 24}.Contains(tx, ty))   { app.kbRow = 4; app.kbCol = 0; ActivateKeyboardKey(app, 4, 0); return; }
+            if (Rect{50, 162, 96, 24}.Contains(tx, ty))  { app.kbRow = 4; app.kbCol = 1; ActivateKeyboardKey(app, 4, 1); return; }
+            if (Rect{150, 162, 42, 24}.Contains(tx, ty)) { app.kbRow = 4; app.kbCol = 2; ActivateKeyboardKey(app, 4, 2); return; }
+            if (Rect{196, 162, 56, 24}.Contains(tx, ty)) { app.kbRow = 4; app.kbCol = 3; ActivateKeyboardKey(app, 4, 3); return; }
         }
     }
 
@@ -1101,6 +1197,8 @@ namespace
             app.passInput.clear();
 
         app.kbPage = 0;
+        app.kbRow = 1;
+        app.kbCol = 0;
         app.mode = ScreenMode::WifiPassword;
     }
 
@@ -1109,7 +1207,7 @@ namespace
     {
         if (app.mode == ScreenMode::WifiPassword)
         {
-            HandleKeyboardInput(app, down, tapped, tx, ty);
+            HandleKeyboardInput(app, down, rep, tapped, tx, ty);
             return;
         }
 
