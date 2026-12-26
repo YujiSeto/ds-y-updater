@@ -11,11 +11,13 @@
 #include "ui/Theme.h"
 #include "ui/Sprites.h"
 #include "ui/Canvas.h"
+#include "ui/QrCode.h"
 #include "net/Manifest.h"
 #include "net/SdStorage.h"
 #include "net/WifiManager.h"
 #include "net/OtaUpdater.h"
 #include "net/HttpFileServer.h"
+#include "net/MdnsResponder.h"
 
 using namespace ui;
 using namespace net;
@@ -56,6 +58,9 @@ namespace
 
         WifiManager wifi;
         HttpFileServer server;
+        MdnsResponder mdns;
+        QrCodeV2 dropQr;
+        std::string dropQrUrl;
 
         bool autoChecked = false;
         bool manifestLoaded = false;
@@ -277,25 +282,53 @@ namespace
         }
         else
         {
-            // Wi-Fi Drop Top Hero
+            // Wi-Fi Drop Top Hero (with http://dsy.local + IP + crisp scannable QR Code!)
             bool running = app.server.IsRunning();
             c.DrawRoundedRect(10, 54, 236, 74, 8, t.card, running ? t.emerald : t.cardBorder);
-            c.BlitSprite16(20, 64, SpriteId::Upload, t);
-            c.DrawText(42, 64, "Browser Wi-Fi Drop", t.text, 1);
-            c.DrawText(42, 77, running ? "Server active on port 80" : "Server stopped",
-                       running ? t.emerald : t.textMuted, 1);
 
             if (running && app.wifi.IsConnected())
             {
-                std::string url = "http://" + app.wifi.GetIpString();
-                c.DrawRoundedRect(20, 96, 216, 24, 6, t.statusBar, t.sky);
-                c.DrawTextCentered(128, 104, url.c_str(), t.sky, 1);
+                // Left column: Friendly mDNS address + Direct IP
+                c.BlitSprite16(17, 61, SpriteId::Upload, t);
+                c.DrawText(36, 65, "Wi-Fi Drop Active", t.emerald, 1);
+
+                c.DrawRoundedRect(17, 81, 154, 17, 4, t.statusBar, t.sky);
+                c.DrawTextCentered(94, 86, "http://dsy.local", t.sky, 1);
+
+                std::string ipUrl = "http://" + app.wifi.GetIpString();
+                c.DrawRoundedRect(17, 102, 154, 17, 4, t.statusBar, t.cardBorder);
+                c.DrawTextCentered(94, 107, ipUrl.c_str(), t.textMuted, 1);
+
+                // Right column: Crisp high-contrast 25x25 QR Code (2x2 px/module + 4px white quiet zone = 58x58)
+                const int qrBoxX = 180;
+                const int qrBoxY = 62;
+                const int qrBoxS = 58;
+                uint16_t qrWhite = Rgb555(255, 255, 255);
+                uint16_t qrBlack = Rgb555(0, 0, 0);
+                c.FillRect(qrBoxX, qrBoxY, qrBoxS, qrBoxS, qrWhite);
+                if (app.dropQr.IsValid())
+                {
+                    for (int my = 0; my < QrCodeV2::kSize; ++my)
+                    {
+                        for (int mx = 0; mx < QrCodeV2::kSize; ++mx)
+                        {
+                            if (app.dropQr.GetModule(mx, my))
+                            {
+                                c.FillRect(qrBoxX + 4 + mx * 2, qrBoxY + 4 + my * 2, 2, 2, qrBlack);
+                            }
+                        }
+                    }
+                }
             }
             else
             {
+                c.BlitSprite16(20, 64, SpriteId::Upload, t);
+                c.DrawText(42, 64, "Browser Wi-Fi Drop", t.text, 1);
+                c.DrawText(42, 77, "Server stopped", t.textMuted, 1);
+
                 c.DrawRoundedRect(20, 96, 216, 24, 6, t.statusBar, t.cardBorder);
                 c.DrawTextCentered(128, 104,
-                                   app.wifi.IsConnected() ? "Press A to start Web File Server" : "Waiting for Wi-Fi connection...",
+                                   app.wifi.IsConnected() ? "Press A for http://dsy.local + QR" : "Waiting for Wi-Fi connection...",
                                    t.textMuted, 1);
             }
 
@@ -465,8 +498,8 @@ namespace
 
             c.DrawRoundedRect(14, 80, 228, 76, 8, t.card, t.cardBorder);
             c.DrawText(24, 90,  "How to transfer files:", t.text, 1);
-            c.DrawText(24, 105, "1. Connect Phone/PC to same Wi-Fi", t.textMuted, 1);
-            c.DrawText(24, 118, "2. Open the http:// IP in browser", t.textMuted, 1);
+            c.DrawText(24, 105, "1. Join same Wi-Fi on Phone or PC", t.textMuted, 1);
+            c.DrawText(24, 118, "2. Scan QR or open http://dsy.local", t.sky, 1);
             c.DrawText(24, 131, "3. Upload/Download ROMs & saves!", t.textMuted, 1);
             c.DrawText(24, 144, "No FTP app required.", t.emerald, 1);
 
@@ -509,7 +542,7 @@ namespace
             ShowToast(app, "Connect Wi-Fi first!", t.rose);
             return;
         }
-        if (app.server.IsRunning()) app.server.Stop();
+        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
 
         app.otaBusy = true;
         std::string err;
@@ -549,7 +582,7 @@ namespace
             ShowToast(app, "Wi-Fi not connected!", t.rose);
             return;
         }
-        if (app.server.IsRunning()) app.server.Stop();
+        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
 
         app.otaBusy = true;
         std::string err;
@@ -584,7 +617,7 @@ namespace
             return;
         }
 
-        if (app.server.IsRunning()) app.server.Stop();
+        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
         int okCount = 0;
         std::string lastErr;
         for (size_t i = 0; i < app.pkgs.size(); ++i)
@@ -620,6 +653,7 @@ namespace
         if (app.server.IsRunning())
         {
             app.server.Stop();
+            app.mdns.Stop();
             ShowToast(app, "Wi-Fi Drop stopped", t.textMuted);
         }
         else
@@ -630,9 +664,20 @@ namespace
                 return;
             }
             if (app.server.Start(80))
-                ShowToast(app, "Open http://" + app.wifi.GetIpString(), t.emerald, 220);
+            {
+                app.mdns.Start("dsy.local", app.wifi.GetIpNetOrder());
+                std::string ipUrl = "http://" + app.wifi.GetIpString();
+                if (ipUrl != app.dropQrUrl)
+                {
+                    app.dropQr.Encode(ipUrl.c_str());
+                    app.dropQrUrl = ipUrl;
+                }
+                ShowToast(app, "Ready: http://dsy.local or scan QR", t.emerald, 220);
+            }
             else
+            {
                 ShowToast(app, "Could not start server", t.rose);
+            }
         }
     }
 
@@ -652,7 +697,7 @@ namespace
         else if (row == 2)
         {
             app.menuOpen = false;
-            if (app.server.IsRunning()) app.server.Stop();
+            if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
             app.autoChecked = false;
             app.wifi.StartConnect();
             ShowToast(app, "Reconnecting Wi-Fi...", ActiveTheme(app).gold);
@@ -816,9 +861,10 @@ int main(int argc, char** argv)
             RunCheckUpdates(app, topCanvas, botCanvas, true);
         }
 
-        // Non-blocking poll for Browser Wi-Fi Drop when active
+        // Non-blocking poll for mDNS (http://dsy.local) and Browser Wi-Fi Drop when active
         if (app.server.IsRunning() && app.wifi.IsConnected())
         {
+            app.mdns.Poll();
             app.server.Poll([&](const DropTransferState& st) {
                 app.dropProg = st;
                 DrawTopScreen(topCanvas, app);
@@ -846,6 +892,7 @@ int main(int argc, char** argv)
     }
 
     // Clean teardown before returning to DS Y Launcher via Pico Loader bootstub
+    app.mdns.Stop();
     app.server.Stop();
     OtaUpdater::GlobalCleanup();
     app.wifi.Shutdown();

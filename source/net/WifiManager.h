@@ -24,6 +24,7 @@ namespace net
         bool IsConnected() const { return _state == WifiState::Connected; }
         bool IsDsiWifi() const { return _dsiMode; }
         const std::string& GetIpString() const { return _ipStr; }
+        uint32_t GetIpNetOrder() const { return _ipNetOrder; }
         const std::string& GetStatusText() const { return _statusText; }
         int GetSignalBars() const;
 
@@ -35,6 +36,7 @@ namespace net
         std::string _customSsid;
         std::string _customPass;
         std::string _ipStr;
+        uint32_t _ipNetOrder = 0;
         std::string _statusText = "Wi-Fi Idle";
         int _frameCounter = 0;
     };

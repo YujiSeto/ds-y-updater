@@ -13,6 +13,7 @@ namespace net
     {
         _dsiMode = isDSiMode();
         _ipStr.clear();
+        _ipNetOrder = 0;
         _frameCounter = 0;
 
         if (!_initialized)
@@ -113,6 +114,7 @@ namespace net
                         addr.s_addr = ip;
                         char ipBuf[32];
                         std::snprintf(ipBuf, sizeof(ipBuf), "%s", inet_ntoa(addr));
+                        _ipNetOrder = ip;
                         _ipStr = ipBuf;
                         _state = WifiState::Connected;
                         _statusText = "Connected (" + _ipStr + ")";
