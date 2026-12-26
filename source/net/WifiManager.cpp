@@ -13,7 +13,7 @@ namespace net
     void WifiManager::WaitLibraryReady()
     {
         for (int i = 0; i < 60 && !Wifi_LibraryModeReady(); ++i)
-            swiWaitForVBlank();
+            cothread_yield_irq(IRQ_VBLANK);
     }
 
     bool WifiManager::EnsureInitialized()
@@ -298,13 +298,13 @@ namespace net
         // before returning to DS Y Launcher via Pico Loader bootstub!
         for (int tries = 0; tries < 180; ++tries)
         {
-            swiWaitForVBlank();
+            cothread_yield_irq(IRQ_VBLANK);
             if (Wifi_Deinit())
                 break;
         }
 
         for (int i = 0; i < 4; ++i)
-            swiWaitForVBlank();
+            cothread_yield_irq(IRQ_VBLANK);
 
         _initialized = false;
         _state = WifiState::Idle;

@@ -108,7 +108,9 @@ namespace
 
     void FlushScreens()
     {
-        swiWaitForVBlank();
+        // CRITICAL: BlocksDS dswifi runs lwIP (DHCP/TCP/UDP) in cooperative cothreads!
+        // Always yield via cothread_yield_irq(IRQ_VBLANK), never bare swiWaitForVBlank().
+        cothread_yield_irq(IRQ_VBLANK);
         dmaCopyHalfWords(3, gTopBackBuf, bgGetGfxPtr(gTopBgId), sizeof(gTopBackBuf));
         dmaCopyHalfWords(3, gBotBackBuf, bgGetGfxPtr(gBotBgId), sizeof(gBotBackBuf));
     }

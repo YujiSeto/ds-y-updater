@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include <nds.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -211,6 +212,7 @@ go('/roms');
             }
             else if (n < 0 && retries < 200)
             {
+                cothread_yield();
                 fd_set wset;
                 FD_ZERO(&wset);
                 FD_SET(fd, &wset);
