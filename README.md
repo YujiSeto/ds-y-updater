@@ -54,8 +54,8 @@ Update your entire DSpico software suite directly on the console over Wi-Fi — 
 ## Building from Source
 
 ```bash
-# Requires BlocksDS + blocksds-libcurl + blocksds-mbedtls
-docker run --rm -v "$PWD":/work -w /work skylyrac/blocksds:slim-v1.16.0 sh -c \
+# Requires BlocksDS v2.1.0+ + blocksds-libcurl + blocksds-mbedtls
+docker run --rm -v "$PWD":/work -w /work skylyrac/blocksds:slim-v2.1.0 sh -c \
   "wf-pacman -Sy --noconfirm blocksds-libcurl blocksds-mbedtls && make -j4"
 
 # Run host unit tests (NDS CRC-16 validator, manifest parser, path sanitizer)
