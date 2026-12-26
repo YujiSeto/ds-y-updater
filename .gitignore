@@ -1,0 +1,10 @@
+build/
+*.nds
+*.elf
+*.map
+*.dump
+*.o
+*.d
+.DS_Store
+._*
+tests/test_mkds

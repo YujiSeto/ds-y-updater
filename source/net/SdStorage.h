@@ -1,0 +1,32 @@
+#pragma once
+#include "Manifest.h"
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace net
+{
+    class SdStorage
+    {
+    public:
+        static void InitDrivePrefix();
+        static const std::string& GetDrivePrefix();
+        static std::string ResolvePath(const std::string& relPath);
+
+        static bool DirExists(const std::string& path);
+        static bool FileExists(const std::string& path, uint32_t* outSize = nullptr);
+        static void EnsureDir(const std::string& dirPath);
+        static void EnsureParentDirs(const std::string& fullFilePath);
+
+        static bool LoadDarkThemeFromPicoConfig();
+        static bool ReadOptionalWifiConfig(std::string& outSsid, std::string& outPass);
+
+        static std::map<std::string, std::string> LoadInstalledVersions();
+        static void SaveInstalledVersions(const std::map<std::string, std::string>& versions);
+        static void SyncPackagesWithDisk(std::vector<UpdatePackage>& pkgs);
+        static void RecordInstalledVersion(const std::string& id, const std::string& version);
+
+        static bool ReplaceFileAtomic(const std::string& tmpPath, const std::string& destPath);
+    };
+}
