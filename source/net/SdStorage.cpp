@@ -145,6 +145,26 @@ namespace net
         return true;
     }
 
+    std::string SdStorage::LoadGamesFolderFromPicoConfig()
+    {
+        std::string cfgPath = ResolvePath("/_pico/config.json");
+        FILE* f = std::fopen(cfgPath.c_str(), "rb");
+        if (!f) return "/roms";
+        char buf[1024];
+        size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        buf[n] = '\0';
+        std::string txt(buf, n);
+        std::string folder;
+        if (detail::ExtractJsonFieldStr(txt, "gamesFolder", folder) ||
+            detail::ExtractJsonFieldStr(txt, "romsFolder", folder))
+        {
+            std::string clean;
+            if (SanitizeRelPath(folder, clean)) return clean;
+        }
+        return "/roms";
+    }
+
     bool SdStorage::ReadOptionalWifiConfig(std::string& outSsid, std::string& outPass)
     {
         outSsid.clear();

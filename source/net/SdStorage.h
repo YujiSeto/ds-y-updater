@@ -20,6 +20,7 @@ namespace net
         static void EnsureParentDirs(const std::string& fullFilePath);
 
         static bool LoadDarkThemeFromPicoConfig();
+        static std::string LoadGamesFolderFromPicoConfig();
         static bool ReadOptionalWifiConfig(std::string& outSsid, std::string& outPass);
         static bool SaveWifiConfig(const std::string& ssid, const std::string& pass);
         static bool LoadNdsIcon(const std::string& fullNdsPath, uint8_t outTiles[512], uint16_t outPal[16]);

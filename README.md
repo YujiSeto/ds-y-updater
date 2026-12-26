@@ -21,6 +21,7 @@ Update your entire DSpico software suite directly on the console over Wi-Fi — 
   - **PKTool** (`/_pico/tools/PKTool.nds`)
   - **TwilightBoxart** (`/_pico/tools/TwilightBoxart.nds`)
 - **Bulletproof Atomic Installs + NDS CRC-16 Verification:** Every `.nds` download streams to a temporary `.tmp` file, verifies the official Nintendo DS **Header CRC-16** and ARM9/ARM7 section bounds before replacing the installed file, and supports instant **`B`** cancel without touching your working installation.
+- **Built-in DS Box Art Cover Downloader (`Covers` tab):** Scans `/roms` by 4-character GameID (works even on renamed or PT-BR translated ROMs!), downloads box art from **GameTDB** over a single persistent HTTPS Keep-Alive connection, converts on-device using bilinear scaling + **256-color Median-Cut** into exact 13,366-byte `128×96` 8bpp BMPs at `/_pico/covers/nds/<ID>.bmp` (with live thumbnail preview on the top screen!).
 - **Built-in Browser Wi-Fi Drop (`http://dsy.local` + QR Code):** Switch to the **`Wi-Fi Drop`** tab, start the embedded HTTP server on port `80`, and either scan the **on-screen QR Code** with your phone camera or open **`http://dsy.local`** (via native RFC 6762 mDNS/Bonjour) or `http://<console-ip>` to upload/download ROMs, `.sav` files, cheats, and tools straight to your DSpico microSD!
 - **Minimalist DS Dark / DS Light UI:** Matches **DS Y Launcher** and **DS Y Checkpoint** (auto-inherits your launcher theme from `/_pico/config.json`).
 

@@ -18,6 +18,7 @@
 #include "net/OtaUpdater.h"
 #include "net/HttpFileServer.h"
 #include "net/MdnsResponder.h"
+#include "net/CoverDownloader.h"
 
 using namespace ui;
 using namespace net;
@@ -34,6 +35,7 @@ namespace
     enum class Tab : uint8_t
     {
         Updates = 0,
+        Covers,
         WifiDrop
     };
 
@@ -89,9 +91,16 @@ namespace
 
         // Live transfer overlays
         bool otaBusy = false;
+        bool coverBusy = false;
         int otaAnimTick = 0;
         TransferProgress otaProg;
         DropTransferState dropProg;
+
+        // Built-in DS Box Art Cover Downloader state
+        bool coversScanned = false;
+        CoverScanSummary coverSum;
+        std::vector<RomCoverItem> coverItems;
+        CoverProgress coverProg;
 
         // Toast banner
         std::string toastText;
@@ -237,6 +246,53 @@ namespace
             c.DrawRoundedRect(14, 52, 228, 86, 8, t.card, t.rose);
             c.DrawTextCentered(128, 76, "microSD Not Mounted", t.rose, 1);
             c.DrawTextCentered(128, 94, "Launch via DSpico / DLDI loader.", t.textMuted, 1);
+            return;
+        }
+
+        // Active cover batch download progress card (with LIVE 53x48 RGB555 cover preview!)
+        if (app.coverBusy)
+        {
+            c.DrawRoundedRect(10, 26, 236, 134, 10, t.card, t.sky);
+            c.DrawText(20, 35, "Downloading DS Box Art", t.text, 1);
+
+            // Live 53x48 cover thumbnail on the left
+            c.DrawRoundedRect(18, 52, 57, 52, 5, t.statusBar, app.coverProg.hasPreview ? t.emerald : t.cardBorder);
+            if (app.coverProg.hasPreview)
+            {
+                for (int ty = 0; ty < kCoverThumbH; ++ty)
+                {
+                    for (int tx = 0; tx < kCoverThumbW; ++tx)
+                    {
+                        c.PutPixel(20 + tx, 54 + ty, app.coverProg.preview53x48[ty * kCoverThumbW + tx]);
+                    }
+                }
+            }
+            else
+            {
+                c.BlitSprite16(38, 70, SpriteId::Download, t);
+            }
+
+            int cur = app.coverProg.current;
+            int tot = app.coverProg.total;
+            int dl  = app.coverProg.downloaded;
+            int nf  = app.coverProg.notFound;
+
+            c.DrawTextClipped(84, 54, 152, app.coverProg.currentGame[0] ? app.coverProg.currentGame : "Connecting GameTDB...", t.text, 1);
+            char codeLine[32];
+            std::snprintf(codeLine, sizeof(codeLine), "ID: %s   (%d / %d)",
+                          app.coverProg.currentCode[0] ? app.coverProg.currentCode : "----", cur, tot);
+            c.DrawText(84, 70, codeLine, t.sky, 1);
+
+            char statLine[36];
+            std::snprintf(statLine, sizeof(statLine), "Saved: %d   Missing: %d", dl, nf);
+            c.DrawText(84, 86, statLine, t.emerald, 1);
+
+            DrawProgressBar(c, 18, 114, 220, 14, static_cast<uint64_t>(cur), static_cast<uint64_t>(tot),
+                            t.sky, t, app.otaAnimTick);
+
+            c.DrawTextCentered(128, 138,
+                               app.coverProg.cancelRequested ? "Stopping after current cover..." : "Press B to Cancel (saved covers kept)",
+                               app.coverProg.cancelRequested ? t.rose : t.textSubtle, 1);
             return;
         }
 
@@ -422,6 +478,41 @@ namespace
 
                 c.DrawTextCentered(128, 179, "A: Install/Update   Y: Update All   START: Menu", t.textSubtle, 1);
             }
+        }
+        else if (app.tab == Tab::Covers)
+        {
+            // Built-in DS Box Art Cover Downloader top card
+            c.DrawRoundedRect(10, 54, 236, 114, 8, t.card, app.coverSum.missingCovers > 0 ? t.sky : t.emerald);
+
+            c.DrawRoundedRect(18, 62, 57, 52, 5, t.statusBar, app.coverProg.hasPreview ? t.emerald : t.cardBorder);
+            if (app.coverProg.hasPreview)
+            {
+                for (int ty = 0; ty < kCoverThumbH; ++ty)
+                    for (int tx = 0; tx < kCoverThumbW; ++tx)
+                        c.PutPixel(20 + tx, 64 + ty, app.coverProg.preview53x48[ty * kCoverThumbW + tx]);
+            }
+            else
+            {
+                c.BlitSprite16(38, 80, SpriteId::Folder, t);
+            }
+
+            c.DrawText(84, 64, "DS Box Art Downloader", t.text, 1);
+            char fldLine[48];
+            std::snprintf(fldLine, sizeof(fldLine), "Folder: %s (%d ROMs)",
+                          app.coverSum.folder.c_str(), app.coverSum.totalRoms);
+            c.DrawTextClipped(84, 78, 154, fldLine, t.textMuted, 1);
+
+            char covLine[48];
+            std::snprintf(covLine, sizeof(covLine), "Have: %d   Missing: %d",
+                          app.coverSum.haveCovers, app.coverSum.missingCovers);
+            c.DrawText(84, 94, covLine, app.coverSum.missingCovers > 0 ? t.sky : t.emerald, 1);
+
+            c.DrawHLine(18, 120, 220, t.cardBorder);
+            c.DrawText(18, 128, "Source: GameTDB (HTTPS Keep-Alive)", t.textMuted, 1);
+            c.DrawText(18, 141, "Output: /_pico/covers/nds/<ID>.bmp", t.textSubtle, 1);
+            c.DrawText(18, 153, "Format: 128x96 8bpp (106x96 art)", t.textSubtle, 1);
+
+            c.DrawTextCentered(128, 179, "A: Download Missing   Y: All   X: Rescan", t.textSubtle, 1);
         }
         else
         {
@@ -683,26 +774,33 @@ namespace
             return;
         }
 
-        // Top tab bar + Menu button
+        // Top 3-tab bar + Menu button
         c.FillRect(0, 0, kScreenW, 25, t.statusBar);
         c.DrawHLine(0, 25, kScreenW, t.cardBorder);
 
         bool updTab = (app.tab == Tab::Updates);
-        c.DrawRoundedRect(8, 4, 88, 17, 5, updTab ? t.cardSelected : t.statusBar,
+        bool covTab = (app.tab == Tab::Covers);
+        bool drpTab = (app.tab == Tab::WifiDrop);
+
+        c.DrawRoundedRect(6, 4, 62, 17, 5, updTab ? t.cardSelected : t.statusBar,
                           updTab ? t.sky : t.cardBorder);
-        c.DrawTextCentered(52, 9, "Updates", updTab ? t.text : t.textMuted, 1);
+        c.DrawTextCentered(37, 9, "Updates", updTab ? t.text : t.textMuted, 1);
 
-        c.DrawRoundedRect(100, 4, 92, 17, 5, !updTab ? t.cardSelected : t.statusBar,
-                          !updTab ? t.emerald : t.cardBorder);
-        c.DrawTextCentered(146, 9, "Wi-Fi Drop", !updTab ? t.text : t.textMuted, 1);
+        c.DrawRoundedRect(72, 4, 58, 17, 5, covTab ? t.cardSelected : t.statusBar,
+                          covTab ? t.sky : t.cardBorder);
+        c.DrawTextCentered(101, 9, "Covers", covTab ? t.text : t.textMuted, 1);
 
-        c.DrawRoundedRect(200, 4, 48, 17, 5, t.pill, t.cardBorder);
+        c.DrawRoundedRect(134, 4, 58, 17, 5, drpTab ? t.cardSelected : t.statusBar,
+                          drpTab ? t.emerald : t.cardBorder);
+        c.DrawTextCentered(163, 9, "Wi-Fi", drpTab ? t.text : t.textMuted, 1);
+
+        c.DrawRoundedRect(198, 4, 52, 17, 5, t.pill, t.cardBorder);
         c.DrawTextCentered(224, 9, "Menu", t.text, 1);
 
-        if (app.otaBusy)
+        if (app.otaBusy || app.coverBusy)
         {
             c.DrawRoundedRect(24, 62, 208, 66, 8, t.card, t.cardBorder);
-            c.DrawTextCentered(128, 76, "Transfer in progress...", t.text, 1);
+            c.DrawTextCentered(128, 76, app.coverBusy ? "Downloading covers..." : "Transfer in progress...", t.text, 1);
             c.DrawTextCentered(128, 92, "Do not power off your console.", t.textMuted, 1);
 
             c.DrawRoundedRect(76, 108, 104, 16, 4, t.statusBar, t.rose);
@@ -801,6 +899,35 @@ namespace
                                   hiAll ? t.sky : t.cardBorder);
                 c.DrawTextCentered(190, 170, allLbl, hiAll ? t.accentText : t.text, 1);
             }
+        }
+        else if (app.tab == Tab::Covers)
+        {
+            bool canNet = app.wifi.IsConnected() && app.fatOk;
+            int miss = app.coverSum.missingCovers;
+
+            char missBtn[40];
+            if (!canNet)
+                std::snprintf(missBtn, sizeof(missBtn), "Open Wi-Fi Setup First");
+            else if (app.coverSum.totalRoms == 0)
+                std::snprintf(missBtn, sizeof(missBtn), "No Retail .nds Found");
+            else if (miss > 0)
+                std::snprintf(missBtn, sizeof(missBtn), "A: Download Missing (%d)", miss);
+            else
+                std::snprintf(missBtn, sizeof(missBtn), "All %d Covers Installed!", app.coverSum.totalRoms);
+
+            uint16_t pFill = !canNet ? t.gold : (miss > 0 ? t.sky : t.emerald);
+            c.DrawRoundedRect(18, 36, 220, 32, 8, pFill, pFill);
+            c.DrawTextCentered(128, 48, missBtn, t.accentText, 1);
+
+            c.DrawRoundedRect(18, 76, 220, 26, 7, t.card, canNet ? t.cardBorderSelected : t.cardBorder);
+            c.DrawTextCentered(128, 85, "Y: Redownload All Covers", canNet ? t.text : t.textSubtle, 1);
+
+            c.DrawRoundedRect(18, 110, 220, 50, 8, t.card, t.cardBorder);
+            c.DrawText(28, 119, "Instant DS Y Launcher Covers:", t.text, 1);
+            c.DrawText(28, 132, "- Matches GameID (works if renamed!)", t.textMuted, 1);
+            c.DrawText(28, 145, "- 256-color Median-Cut BMP (106x96)", t.textMuted, 1);
+
+            c.DrawTextCentered(128, 170, "X: Rescan /roms   |   L/R: Switch Tab", t.textSubtle, 1);
         }
         else
         {
@@ -1005,6 +1132,121 @@ namespace
         else
         {
             ShowToast(app, lastErr, t.rose);
+        }
+    }
+
+    void EnsureCoversScanned(AppState& app, bool force = false)
+    {
+        if (!app.fatOk) return;
+        if (app.coversScanned && !force) return;
+        app.coverSum = CoverDownloader::ScanRoms(app.coverItems);
+        app.coversScanned = true;
+    }
+
+    struct CoverJobCtx
+    {
+        AppState* app = nullptr;
+        bool redownloadAll = false;
+        bool ok = false;
+        std::string err;
+    };
+
+    int CoverWorkerEntry(void* arg)
+    {
+        auto* ctx = static_cast<CoverJobCtx*>(arg);
+        ctx->ok = CoverDownloader::DownloadCovers(
+            ctx->app->coverItems, ctx->redownloadAll, ctx->app->coverProg, ctx->err);
+        return ctx->ok ? 0 : 1;
+    }
+
+    void RunDownloadCovers(AppState& app, bool redownloadAll, Canvas& topC, Canvas& botC)
+    {
+        const auto& t = ActiveTheme(app);
+        if (!app.wifi.IsConnected())
+        {
+            OpenWifiScanner(app);
+            return;
+        }
+        EnsureCoversScanned(app, false);
+        if (app.coverSum.totalRoms == 0)
+        {
+            ShowToast(app, "No retail .nds in " + app.coverSum.folder, t.rose);
+            return;
+        }
+        if (!redownloadAll && app.coverSum.missingCovers == 0)
+        {
+            ShowToast(app, "All covers already installed!", t.emerald);
+            return;
+        }
+
+        if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
+
+        app.coverBusy = true;
+        app.otaAnimTick = 0;
+        app.coverProg.cancelRequested = false;
+        app.coverProg.current = 0;
+        app.coverProg.total = redownloadAll ? app.coverSum.totalRoms : app.coverSum.missingCovers;
+        app.coverProg.downloaded = 0;
+        app.coverProg.notFound = 0;
+        app.coverProg.SetGame("Connecting GameTDB...", "----");
+
+        CoverJobCtx ctx;
+        ctx.app = &app;
+        ctx.redownloadAll = redownloadAll;
+
+        cothread_t tid = cothread_create_manual(CoverWorkerEntry, &ctx, gOtaWorkerStack, sizeof(gOtaWorkerStack), 0);
+        if (tid < 0)
+        {
+            app.coverBusy = false;
+            ShowToast(app, "Worker thread failed", t.rose);
+            return;
+        }
+
+        while (!cothread_has_joined(tid))
+        {
+            ++app.otaAnimTick;
+            DrawTopScreen(topC, app);
+            DrawBottomScreen(botC, app);
+            FlushScreens();
+
+            scanKeys();
+            uint32_t down = keysDown();
+            bool cancelTap = false;
+            if (down & KEY_TOUCH)
+            {
+                touchPosition tp{};
+                touchRead(&tp);
+                if (Rect{70, 102, 116, 26}.Contains(tp.px, tp.py)) cancelTap = true;
+            }
+            if ((down & KEY_B) || cancelTap)
+            {
+                app.coverProg.cancelRequested = true;
+            }
+        }
+
+        cothread_delete(tid);
+        app.coverBusy = false;
+
+        // Refresh counts immediately
+        app.coverSum.haveCovers = 0;
+        app.coverSum.missingCovers = 0;
+        for (const auto& it : app.coverItems)
+        {
+            if (it.hasCover) ++app.coverSum.haveCovers;
+            else ++app.coverSum.missingCovers;
+        }
+
+        if (ctx.ok)
+        {
+            char msg[48];
+            std::snprintf(msg, sizeof(msg), "Covers: +%d saved (%d missing)",
+                          static_cast<int>(app.coverProg.downloaded),
+                          static_cast<int>(app.coverProg.notFound));
+            ShowToast(app, msg, app.coverProg.downloaded > 0 ? t.emerald : t.gold, 220);
+        }
+        else
+        {
+            ShowToast(app, ctx.err, t.rose, 200);
         }
     }
 
@@ -1343,17 +1585,25 @@ namespace
             return;
         }
 
-        // Top tab bar touch hits
+        // Top 3-tab bar touch hits
         if (tapped && ty < 25)
         {
-            if (Rect{8, 4, 88, 17}.Contains(tx, ty)) { app.tab = Tab::Updates; return; }
-            if (Rect{100, 4, 92, 17}.Contains(tx, ty)) { app.tab = Tab::WifiDrop; return; }
-            if (Rect{198, 2, 54, 21}.Contains(tx, ty)) { app.menuOpen = true; app.menuSel = 0; return; }
+            if (Rect{6, 4, 62, 17}.Contains(tx, ty))   { app.tab = Tab::Updates; return; }
+            if (Rect{72, 4, 58, 17}.Contains(tx, ty))  { app.tab = Tab::Covers; EnsureCoversScanned(app); return; }
+            if (Rect{134, 4, 58, 17}.Contains(tx, ty)) { app.tab = Tab::WifiDrop; return; }
+            if (Rect{196, 2, 56, 21}.Contains(tx, ty)) { app.menuOpen = true; app.menuSel = 0; return; }
         }
 
-        if (down & (KEY_L | KEY_R))
+        if (down & KEY_R)
         {
-            app.tab = (app.tab == Tab::Updates) ? Tab::WifiDrop : Tab::Updates;
+            app.tab = static_cast<Tab>((static_cast<int>(app.tab) + 1) % 3);
+            if (app.tab == Tab::Covers) EnsureCoversScanned(app);
+            return;
+        }
+        if (down & KEY_L)
+        {
+            app.tab = static_cast<Tab>((static_cast<int>(app.tab) + 2) % 3);
+            if (app.tab == Tab::Covers) EnsureCoversScanned(app);
             return;
         }
 
@@ -1413,6 +1663,21 @@ namespace
             {
                 if (!app.wifi.IsConnected()) OpenWifiScanner(app);
                 else RunCheckUpdates(app, topC, botC, false);
+            }
+        }
+        else if (app.tab == Tab::Covers)
+        {
+            if (tapped)
+            {
+                if (Rect{18, 36, 220, 32}.Contains(tx, ty)) { RunDownloadCovers(app, false, topC, botC); return; }
+                if (Rect{18, 76, 220, 26}.Contains(tx, ty)) { RunDownloadCovers(app, true, topC, botC); return; }
+            }
+            if (down & KEY_A) RunDownloadCovers(app, false, topC, botC);
+            if (down & KEY_Y) RunDownloadCovers(app, true, topC, botC);
+            if (down & KEY_X)
+            {
+                EnsureCoversScanned(app, true);
+                ShowToast(app, "Rescanned " + app.coverSum.folder, ActiveTheme(app).text);
             }
         }
         else

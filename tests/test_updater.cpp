@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "net/CoverImage.h"
 #include "net/Manifest.h"
 #include "net/MdnsResponder.h"
 #include "net/NdsValidator.h"
@@ -111,6 +112,38 @@ int main()
         std::fclose(f);
     }
 
-    std::printf("ALL DS Y Updater unit tests PASSED (CRC-16, JSON manifest, mDNS dsy.local, QR V2)!\n");
+    // 7. Test real GameTDB JPEG -> 128x96 8bpp Pico Launcher BMP pipeline (Median-Cut 256 colors)
+    {
+        std::ifstream jfs("/tmp/amce.jpg", std::ios::binary);
+        assert(jfs.good());
+        std::vector<uint8_t> jpeg((std::istreambuf_iterator<char>(jfs)), std::istreambuf_iterator<char>());
+        std::vector<uint8_t> bmp;
+        uint16_t thumb[kCoverThumbW * kCoverThumbH] = {};
+        std::string jerr;
+        assert(CoverImage::JpegToPicoBmp(jpeg.data(), jpeg.size(), bmp, thumb, &jerr));
+        assert(bmp.size() == kPicoBmpFileSize);
+        assert(bmp[0] == 'B' && bmp[1] == 'M');
+        assert(NdsValidator::ReadLe32(bmp.data() + 0x0A) == 0x436);
+        assert(NdsValidator::ReadLe32(bmp.data() + 0x0E) == 40);
+        assert(NdsValidator::ReadLe32(bmp.data() + 0x12) == 128);
+        assert(NdsValidator::ReadLe32(bmp.data() + 0x16) == 96); // standard bottom-up (+96)
+        assert(NdsValidator::ReadLe16(bmp.data() + 0x1C) == 8);  // 8bpp indexed
+        assert(NdsValidator::ReadLe32(bmp.data() + 0x1E) == 0);  // BI_RGB uncompressed
+        // Verify right 22-pixel padding is index 0 (black) on every row
+        for (int y = 0; y < 96; ++y)
+            for (int x = 106; x < 128; ++x)
+                assert(bmp[0x436 + y * 128 + x] == 0);
+        // Verify region mapping & title ID check
+        assert(std::string(CoverImage::GameTdbRegionFromCode('E')) == "US");
+        assert(std::string(CoverImage::GameTdbRegionFromCode('J')) == "JA");
+        assert(std::string(CoverImage::GameTdbRegionFromCode('P')) == "EN");
+        assert(CoverImage::IsValidGameCode("AMCE"));
+        assert(!CoverImage::IsValidGameCode("####"));
+
+        std::ofstream bfs("/tmp/test_amce_cover.bmp", std::ios::binary);
+        bfs.write(reinterpret_cast<const char*>(bmp.data()), static_cast<std::streamsize>(bmp.size()));
+    }
+
+    std::printf("ALL DS Y Updater unit tests PASSED (CRC-16, JSON, mDNS, QR V2, GameTDB JPEG->Pico BMP)!\n");
     return 0;
 }
