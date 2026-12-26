@@ -60,7 +60,7 @@ namespace
 
         ScreenMode mode = ScreenMode::Hub;
         ScreenMode wifiReturnMode = ScreenMode::Hub;
-        std::vector<UpdatePackage> pkgs; // 0..3: Launcher, Checkpoint, Updater, PKTool
+        std::vector<UpdatePackage> pkgs; // 0..3: Launcher, Checkpoint, Updater, PKLab
         int gridSel = 0;                 // 0..3 = apps, 4 = Covers, 5 = Wi-Fi Drop
 
         WifiManager wifi;
@@ -856,7 +856,7 @@ namespace
 
             // Unified 3x2 Hub Icon Grid:
             // Row 0: Launcher, Checkpoint, Updater
-            // Row 1: PKTool,   Covers,     Wi-Fi Drop
+            // Row 1: PKLab,    Covers,     Wi-Fi Drop
             const int tileW = 74;
             const int tileH = 58;
             const int gapX = 6;

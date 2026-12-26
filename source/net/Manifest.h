@@ -10,7 +10,7 @@
 
 namespace net
 {
-    constexpr const char* kUpdaterSelfVersion = "v1.5.0";
+    constexpr const char* kUpdaterSelfVersion = "v1.5.1";
     constexpr const char* kManifestUrl = "https://yujiseto.github.io/ds-y-launcher/updates.json";
 
     struct UpdatePackage
@@ -66,13 +66,13 @@ namespace net
                 0, 0, true, false, false, {}, {}
             },
             {
-                "pktool",
-                "PKTool",
-                "PKTool (Pokemon)",
-                "Gen 1-5 Save Editor, Legality & SD Bank",
+                "pklab",
+                "PKLab",
+                "DS Y PKLab",
+                "Gen I-V Save Editor, Legality & SD Bank",
                 "", "",
-                "/_pico/tools/PKTool.nds",
-                "https://github.com/pioacosta/PKTool/releases/latest/download/PKTool.nds",
+                "/_pico/tools/DSYPKLab.nds",
+                "https://github.com/YujiSeto/ds-y-pklab/releases/latest/download/DSYPKLab.nds",
                 0, 0, false, false, false, {}, {}
             }
         };

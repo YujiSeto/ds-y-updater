@@ -12,13 +12,13 @@ Update your DSpico suite, download game box art, and transfer ROMs/saves over Wi
 
 ## Features
 
-- **Unified 3×2 Hub Layout (Zero Tabs):** All 6 core features in one minimalist home screen — **DS Y Launcher**, **DS Y Checkpoint**, **DS Y Updater**, **PKTool**, **Covers** (Box Art Downloader), and **Wi-Fi Drop** — with real 32×32 NDS banner icons read directly from your installed tools.
+- **Unified 3×2 Hub Layout (Zero Tabs):** All 6 core features in one minimalist home screen — **DS Y Launcher**, **DS Y Checkpoint**, **DS Y Updater**, **DS Y PKLab**, **Covers** (Box Art Downloader), and **Wi-Fi Drop** — with real 32×32 NDS banner icons read directly from your installed tools.
 - **Smart First-Launch Wi-Fi + Always-Accessible Wi-Fi Pill:** Automatically opens the in-app **2.4GHz Wi-Fi Scanner + D-Pad/Touch QWERTY Keyboard** on first launch if no Wi-Fi is saved (`/_pico/wifi.txt`), then auto-connects silently on every future launch. Tap the top Wi-Fi status pill or press **`X`** anytime to switch networks!
 - **1-Tap GitHub Releases OTA Updates + Atomic NDS CRC-16 Verification:**
   - **DS Y Launcher** (`/_picoboot.nds`)
   - **DS Y Checkpoint** (`/_pico/tools/DSYCheckpoint.nds`)
   - **DS Y Updater** (`/_pico/tools/DSYUpdater.nds` — self-update!)
-  - **PKTool** (`/_pico/tools/PKTool.nds`)
+  - **DS Y PKLab** (`/_pico/tools/DSYPKLab.nds`)
   - Streams to `.tmp`, verifies official Nintendo DS **Header CRC-16** and ARM9/ARM7 section bounds before replacing the file, and supports instant **`B`** cancel.
 - **Built-in DS Box Art Cover Downloader (Non-Blocking Async Scan):** Scans `/roms` in a background worker thread without freezing, matches every game by its 4-char retail **GameID** (works even on renamed or translated ROMs!), fetches art from **GameTDB** over a single persistent HTTPS Keep-Alive connection, and converts on-device using **256-color Median-Cut** into exact `128×96` 8bpp BMPs (`/_pico/covers/nds/<ID>.bmp`) with live thumbnail preview!
 - **Instant Browser Wi-Fi Drop (`http://dsy.local` + QR Code):** Tap **Wi-Fi Drop** or press **`R`** from the Hub to instantly start the embedded HTTP server + RFC 6762 mDNS (`http://dsy.local`) + scannable **QR Code** to upload/download ROMs and saves from your phone or computer — no FTP app required.
