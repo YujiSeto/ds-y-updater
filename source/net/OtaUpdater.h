@@ -1,7 +1,6 @@
 #pragma once
 #include "Manifest.h"
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -9,14 +8,20 @@ namespace net
 {
     struct TransferProgress
     {
-        uint64_t downloaded = 0;
-        uint64_t total = 0;
-        uint32_t speedBps = 0;
-        std::string phase;
-    };
+        volatile uint64_t downloaded = 0;
+        volatile uint64_t total = 0;
+        volatile uint32_t speedBps = 0;
+        volatile bool cancelRequested = false;
+        char phase[64] = {};
 
-    // Return false from callback to cancel the active HTTP transfer immediately!
-    using ProgressCallback = std::function<bool(const TransferProgress&)>;
+        void SetPhase(const char* text)
+        {
+            if (!text) { phase[0] = '\0'; return; }
+            size_t i = 0;
+            for (; i < sizeof(phase) - 1 && text[i]; ++i) phase[i] = text[i];
+            phase[i] = '\0';
+        }
+    };
 
     class OtaUpdater
     {
@@ -25,11 +30,11 @@ namespace net
         static void GlobalCleanup();
 
         static bool FetchManifest(std::vector<UpdatePackage>& pkgs,
-                                  ProgressCallback onProgress,
+                                  TransferProgress& prog,
                                   std::string& outError);
 
         static bool DownloadAndInstall(UpdatePackage& pkg,
-                                       ProgressCallback onProgress,
+                                       TransferProgress& prog,
                                        std::string& outError);
     };
 }

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <ctime>
 #include <unistd.h>
+#include <nds.h>
 #include <curl/curl.h>
 
 namespace net
@@ -18,14 +19,18 @@ namespace net
         {
             std::string* out;
             size_t maxBytes;
+            TransferProgress* prog;
         };
 
         size_t WriteToStringCb(char* ptr, size_t size, size_t nmemb, void* userdata)
         {
             auto* ctx = static_cast<MemWriteCtx*>(userdata);
+            if (ctx->prog && ctx->prog->cancelRequested) return 0;
             size_t bytes = size * nmemb;
             if (ctx->out->size() + bytes > ctx->maxBytes) return 0;
             ctx->out->append(ptr, bytes);
+            if (ctx->prog) ctx->prog->downloaded = ctx->out->size();
+            cothread_yield();
             return bytes;
         }
 
@@ -33,57 +38,51 @@ namespace net
         {
             FILE* file = nullptr;
             uint64_t written = 0;
+            TransferProgress* prog = nullptr;
+            time_t startTime = 0;
         };
 
         size_t WriteToFileCb(char* ptr, size_t size, size_t nmemb, void* userdata)
         {
             auto* ctx = static_cast<FileWriteCtx*>(userdata);
+            if (ctx->prog && ctx->prog->cancelRequested) return 0;
             size_t bytes = size * nmemb;
             size_t w = std::fwrite(ptr, 1, bytes, ctx->file);
             ctx->written += w;
+            if (ctx->prog)
+            {
+                ctx->prog->downloaded = ctx->written;
+                time_t elapsed = std::time(nullptr) - ctx->startTime;
+                if (elapsed > 0)
+                    ctx->prog->speedBps = static_cast<uint32_t>(ctx->written / static_cast<uint64_t>(elapsed));
+            }
+            cothread_yield();
             return w;
         }
 
         struct ProgressCtx
         {
-            ProgressCallback* cb = nullptr;
-            std::string phase;
+            TransferProgress* prog = nullptr;
             uint64_t fallbackTotal = 0;
-            uint64_t lastReportedBytes = 0;
             time_t startTime = 0;
-            int tick = 0;
-            bool cancelled = false;
         };
 
         int XferInfoCb(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t)
         {
             auto* ctx = static_cast<ProgressCtx*>(clientp);
-            if (!ctx || !ctx->cb || !(*ctx->cb)) return 0;
+            if (!ctx || !ctx->prog) return 0;
+            if (ctx->prog->cancelRequested) return 1;
 
-            ++ctx->tick;
-            uint64_t nowBytes = (dlnow > 0) ? static_cast<uint64_t>(dlnow) : 0;
-            uint64_t totBytes = (dltotal > 0) ? static_cast<uint64_t>(dltotal) : ctx->fallbackTotal;
+            if (dlnow > 0) ctx->prog->downloaded = static_cast<uint64_t>(dlnow);
+            if (dltotal > 0) ctx->prog->total = static_cast<uint64_t>(dltotal);
+            else if (ctx->fallbackTotal > 0) ctx->prog->total = ctx->fallbackTotal;
 
-            // Throttle UI redraws to keep Wi-Fi throughput fast while staying responsive to B cancel
-            if (nowBytes == 0 || nowBytes >= totBytes ||
-                (nowBytes - ctx->lastReportedBytes) >= 16384 || (ctx->tick % 6) == 0)
-            {
-                ctx->lastReportedBytes = nowBytes;
-                TransferProgress prog;
-                prog.downloaded = nowBytes;
-                prog.total = totBytes;
-                time_t elapsed = std::time(nullptr) - ctx->startTime;
-                if (elapsed > 0)
-                    prog.speedBps = static_cast<uint32_t>(nowBytes / static_cast<uint64_t>(elapsed));
-                prog.phase = ctx->phase;
+            time_t elapsed = std::time(nullptr) - ctx->startTime;
+            if (elapsed > 0 && dlnow > 0)
+                ctx->prog->speedBps = static_cast<uint32_t>(static_cast<uint64_t>(dlnow) / static_cast<uint64_t>(elapsed));
 
-                if (!(*ctx->cb)(prog))
-                {
-                    ctx->cancelled = true;
-                    return 1; // aborts curl_easy_perform cleanly
-                }
-            }
-            return 0;
+            cothread_yield();
+            return ctx->prog->cancelRequested ? 1 : 0;
         }
 
         void ApplyCommonCurlOpts(CURL* curl, const char* url, ProgressCtx* pctx)
@@ -91,14 +90,20 @@ namespace net
             curl_easy_setopt(curl, CURLOPT_URL, url);
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
-            curl_easy_setopt(curl, CURLOPT_USERAGENT, "DSYUpdater/1.0 (Nintendo DSi; BlocksDS)");
-            // Embedded Nintendo DS/DSi has no OS CA bundle; NDS files are verified via CRC-16 after download
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, "DSYUpdater/1.3 (Nintendo DSi; BlocksDS)");
+
+            // Force IPv4 (avoids IPv6 Happy Eyeballs stalls on link-local DSi netif)
+            curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+
+            // Use TLS 1.2 (much lighter stack & CPU on ARM9 than TLS 1.3; fully supported by GitHub)
+            curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 12L);
             curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 256L);
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 25L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
             curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 16384L);
             curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
             curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, XferInfoCb);
@@ -125,9 +130,10 @@ namespace net
     }
 
     bool OtaUpdater::FetchManifest(std::vector<UpdatePackage>& pkgs,
-                                   ProgressCallback onProgress,
+                                   TransferProgress& prog,
                                    std::string& outError)
     {
+        // Initialize libcurl lazily AFTER Wi-Fi / lwIP is already up!
         GlobalInit();
         CURL* curl = curl_easy_init();
         if (!curl)
@@ -136,39 +142,34 @@ namespace net
             return false;
         }
 
+        prog.downloaded = 0;
+        prog.total = 0;
+        prog.speedBps = 0;
+        prog.SetPhase("Fetching updates.json...");
+
         std::string body;
         body.reserve(4096);
-        MemWriteCtx wctx{ &body, 65536 };
-        ProgressCtx pctx;
-        pctx.cb = &onProgress;
-        pctx.phase = "Checking updates.json...";
-        pctx.startTime = std::time(nullptr);
-
-        if (onProgress)
-        {
-            TransferProgress initP;
-            initP.phase = pctx.phase;
-            onProgress(initP);
-        }
+        MemWriteCtx wctx{ &body, 65536, &prog };
+        ProgressCtx pctx{ &prog, 0, std::time(nullptr) };
 
         ApplyCommonCurlOpts(curl, kManifestUrl, &pctx);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteToStringCb);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &wctx);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
 
         CURLcode res = curl_easy_perform(curl);
         long httpCode = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
         curl_easy_cleanup(curl);
 
-        if (pctx.cancelled)
+        if (prog.cancelRequested)
         {
             outError = "Cancelled";
             return false;
         }
         if (res != CURLE_OK)
         {
-            outError = std::string("Network: ") + curl_easy_strerror(res);
+            outError = std::string("Net: ") + curl_easy_strerror(res);
             return false;
         }
         if (httpCode < 200 || httpCode >= 300)
@@ -191,7 +192,7 @@ namespace net
     }
 
     bool OtaUpdater::DownloadAndInstall(UpdatePackage& pkg,
-                                        ProgressCallback onProgress,
+                                        TransferProgress& prog,
                                         std::string& outError)
     {
         GlobalInit();
@@ -218,20 +219,15 @@ namespace net
             return false;
         }
 
-        FileWriteCtx wctx{ f, 0 };
-        ProgressCtx pctx;
-        pctx.cb = &onProgress;
-        pctx.phase = "Downloading " + pkg.name + "...";
-        pctx.fallbackTotal = pkg.expectedSize;
-        pctx.startTime = std::time(nullptr);
+        prog.downloaded = 0;
+        prog.total = pkg.expectedSize;
+        prog.speedBps = 0;
+        std::string dlLabel = "Downloading " + pkg.shortName + "...";
+        prog.SetPhase(dlLabel.c_str());
 
-        if (onProgress)
-        {
-            TransferProgress initP;
-            initP.total = pkg.expectedSize;
-            initP.phase = "Connecting to GitHub...";
-            onProgress(initP);
-        }
+        time_t now = std::time(nullptr);
+        FileWriteCtx wctx{ f, 0, &prog, now };
+        ProgressCtx pctx{ &prog, pkg.expectedSize, now };
 
         ApplyCommonCurlOpts(curl, pkg.url.c_str(), &pctx);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteToFileCb);
@@ -245,7 +241,7 @@ namespace net
         std::fflush(f);
         std::fclose(f);
 
-        if (pctx.cancelled)
+        if (prog.cancelRequested)
         {
             unlink(tmpPath.c_str());
             outError = "Download cancelled";
@@ -254,29 +250,25 @@ namespace net
         if (res != CURLE_OK)
         {
             unlink(tmpPath.c_str());
-            outError = std::string("Download err: ") + curl_easy_strerror(res);
+            outError = std::string("Net: ") + curl_easy_strerror(res);
             return false;
         }
         if (httpCode < 200 || httpCode >= 300)
         {
             unlink(tmpPath.c_str());
             char buf[32];
-            std::snprintf(buf, sizeof(buf), "HTTP error %ld", httpCode);
+            std::snprintf(buf, sizeof(buf), "HTTP %ld", httpCode);
             outError = buf;
             return false;
         }
 
-        // Validate .nds header CRC-16 before touching the installed file!
         if (EndsWithNoCase(pkg.destRelPath, ".nds"))
         {
-            if (onProgress)
-            {
-                TransferProgress vp;
-                vp.downloaded = wctx.written;
-                vp.total = wctx.written;
-                vp.phase = "Verifying NDS CRC-16...";
-                onProgress(vp);
-            }
+            prog.downloaded = wctx.written;
+            prog.total = wctx.written;
+            prog.SetPhase("Verifying NDS CRC-16...");
+            cothread_yield();
+
             std::string verifyErr;
             if (!NdsValidator::VerifyNdsFile(tmpPath, verifyErr))
             {
@@ -286,14 +278,8 @@ namespace net
             }
         }
 
-        if (onProgress)
-        {
-            TransferProgress ip;
-            ip.downloaded = wctx.written;
-            ip.total = wctx.written;
-            ip.phase = "Installing to microSD...";
-            onProgress(ip);
-        }
+        prog.SetPhase("Installing to microSD...");
+        cothread_yield();
 
         if (!SdStorage::ReplaceFileAtomic(tmpPath, destPath))
         {

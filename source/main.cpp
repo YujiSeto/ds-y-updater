@@ -26,6 +26,8 @@ namespace
 {
     alignas(4) uint16_t gTopBackBuf[kScreenW * kScreenH];
     alignas(4) uint16_t gBotBackBuf[kScreenW * kScreenH];
+    // Dedicated 64 KB EWRAM stack for libcurl + mbedTLS (prevents 15 KB DTCM stack overflow!)
+    alignas(8) uint8_t gOtaWorkerStack[64 * 1024];
     int gTopBgId = 0;
     int gBotBgId = 0;
 
@@ -87,6 +89,7 @@ namespace
 
         // Live transfer overlays
         bool otaBusy = false;
+        int otaAnimTick = 0;
         TransferProgress otaProg;
         DropTransferState dropProg;
 
@@ -95,6 +98,9 @@ namespace
         uint16_t toastColor = 0;
         int toastTimer = 0;
     };
+
+    // Keep AppState in static EWRAM BSS (0 bytes on the 15 KB ARM9 DTCM stack!)
+    AppState gApp;
 
     const ThemePalette& ActiveTheme(const AppState& app)
     {
@@ -198,7 +204,7 @@ namespace
     }
 
     void DrawProgressBar(Canvas& c, int x, int y, int w, int h, uint64_t done, uint64_t total,
-                         uint16_t fillCol, const ThemePalette& t)
+                         uint16_t fillCol, const ThemePalette& t, int animTick = 0)
     {
         c.DrawRoundedRect(x, y, w, h, 4, t.statusBar, t.cardBorder);
         int innerW = w - 4;
@@ -209,9 +215,14 @@ namespace
             if (fillW > 0)
                 c.DrawRoundedFill(x + 2, y + 2, std::max(4, fillW), h - 4, 2, fillCol);
         }
-        else if (innerW > 28)
+        else if (innerW > 36)
         {
-            c.DrawRoundedFill(x + 2, y + 2, innerW / 3, h - 4, 2, fillCol);
+            // Smooth animated bouncing bar so user always sees the app is alive during DNS/TLS!
+            int barW = innerW / 3;
+            int span = innerW - barW;
+            int cycle = (animTick * 2) % (span * 2);
+            int offset = (cycle <= span) ? cycle : (span * 2 - cycle);
+            c.DrawRoundedFill(x + 2 + offset, y + 2, barW, h - 4, 2, fillCol);
         }
     }
 
@@ -234,32 +245,37 @@ namespace
         {
             c.DrawRoundedRect(12, 34, 232, 124, 10, t.card, t.sky);
             c.BlitSprite16(120, 44, SpriteId::Download, t);
-            c.DrawTextCentered(128, 68, app.otaProg.phase.c_str(), t.text, 1);
+            c.DrawTextCentered(128, 68, app.otaProg.phase, t.text, 1);
 
-            DrawProgressBar(c, 26, 88, 204, 14, app.otaProg.downloaded, app.otaProg.total, t.sky, t);
+            uint64_t dl  = app.otaProg.downloaded;
+            uint64_t tot = app.otaProg.total;
+            uint32_t spdVal = app.otaProg.speedBps;
+
+            DrawProgressBar(c, 26, 88, 204, 14, dl, tot, t.sky, t, app.otaAnimTick);
 
             char stats[64];
-            if (app.otaProg.total > 0)
+            if (tot > 0)
             {
-                int pct = static_cast<int>((std::min(app.otaProg.downloaded, app.otaProg.total) * 100ULL) / app.otaProg.total);
+                int pct = static_cast<int>((std::min(dl, tot) * 100ULL) / tot);
                 std::snprintf(stats, sizeof(stats), "%d%%  (%s / %s)", pct,
-                              FormatBytes(app.otaProg.downloaded).c_str(),
-                              FormatBytes(app.otaProg.total).c_str());
+                              FormatBytes(dl).c_str(),
+                              FormatBytes(tot).c_str());
             }
-            else if (app.otaProg.downloaded > 0)
+            else if (dl > 0)
             {
                 std::snprintf(stats, sizeof(stats), "Downloaded %s...",
-                              FormatBytes(app.otaProg.downloaded).c_str());
+                              FormatBytes(dl).c_str());
             }
             else
             {
-                std::snprintf(stats, sizeof(stats), "Connecting via HTTPS (TLS)...");
+                int sec = app.otaAnimTick / 60;
+                std::snprintf(stats, sizeof(stats), "TLS 1.2 Handshake... (%ds)", sec);
             }
             c.DrawTextCentered(128, 110, stats, t.textMuted, 1);
 
-            if (app.otaProg.speedBps > 0)
+            if (spdVal > 0)
             {
-                std::string spd = FormatBytes(app.otaProg.speedBps) + "/s";
+                std::string spd = FormatBytes(spdVal) + "/s";
                 c.DrawTextCentered(128, 124, spd.c_str(), t.emerald, 1);
             }
             else
@@ -267,7 +283,9 @@ namespace
                 c.DrawTextCentered(128, 124, "NDS CRC-16 verified before install", t.textSubtle, 1);
             }
 
-            c.DrawTextCentered(128, 142, "Press B to Cancel safely", t.textSubtle, 1);
+            c.DrawTextCentered(128, 142,
+                               app.otaProg.cancelRequested ? "Cancelling transfer..." : "Press B to Cancel safely",
+                               app.otaProg.cancelRequested ? t.rose : t.textSubtle, 1);
             return;
         }
 
@@ -828,23 +846,72 @@ namespace
         app.wifi.StartApScan();
     }
 
-    bool RenderTransferFrame(AppState& app, Canvas& topC, Canvas& botC, const TransferProgress& prog)
+    struct OtaJobCtx
     {
-        app.otaProg = prog;
-        DrawTopScreen(topC, app);
-        DrawBottomScreen(botC, app);
-        FlushScreens();
+        AppState* app = nullptr;
+        int pkgIndex = -1; // -1 = FetchManifest, >= 0 = DownloadAndInstall(pkgIndex)
+        bool ok = false;
+        std::string err;
+    };
 
-        scanKeys();
-        uint32_t down = keysDown();
-        if (down & KEY_B) return false;
-        if (down & KEY_TOUCH)
+    int OtaWorkerEntry(void* arg)
+    {
+        auto* ctx = static_cast<OtaJobCtx*>(arg);
+        if (ctx->pkgIndex < 0)
+            ctx->ok = OtaUpdater::FetchManifest(ctx->app->pkgs, ctx->app->otaProg, ctx->err);
+        else
+            ctx->ok = OtaUpdater::DownloadAndInstall(ctx->app->pkgs[ctx->pkgIndex], ctx->app->otaProg, ctx->err);
+        return ctx->ok ? 0 : 1;
+    }
+
+    bool RunOtaJobOnWorker(AppState& app, int pkgIndex, Canvas& topC, Canvas& botC, std::string& outErr)
+    {
+        app.otaBusy = true;
+        app.otaAnimTick = 0;
+        app.otaProg.downloaded = 0;
+        app.otaProg.total = 0;
+        app.otaProg.speedBps = 0;
+        app.otaProg.cancelRequested = false;
+        app.otaProg.SetPhase(pkgIndex < 0 ? "Checking updates.json..." : "Connecting to GitHub...");
+
+        OtaJobCtx ctx;
+        ctx.app = &app;
+        ctx.pkgIndex = pkgIndex;
+
+        cothread_t tid = cothread_create_manual(OtaWorkerEntry, &ctx, gOtaWorkerStack, sizeof(gOtaWorkerStack), 0);
+        if (tid < 0)
         {
-            touchPosition tp{};
-            touchRead(&tp);
-            if (Rect{70, 102, 116, 26}.Contains(tp.px, tp.py)) return false;
+            app.otaBusy = false;
+            outErr = "Worker thread failed";
+            return false;
         }
-        return true;
+
+        while (!cothread_has_joined(tid))
+        {
+            ++app.otaAnimTick;
+            DrawTopScreen(topC, app);
+            DrawBottomScreen(botC, app);
+            FlushScreens();
+
+            scanKeys();
+            uint32_t down = keysDown();
+            bool cancelTap = false;
+            if (down & KEY_TOUCH)
+            {
+                touchPosition tp{};
+                touchRead(&tp);
+                if (Rect{70, 102, 116, 26}.Contains(tp.px, tp.py)) cancelTap = true;
+            }
+            if ((down & KEY_B) || cancelTap)
+            {
+                app.otaProg.cancelRequested = true;
+            }
+        }
+
+        cothread_delete(tid);
+        app.otaBusy = false;
+        outErr = ctx.err;
+        return ctx.ok;
     }
 
     void RunCheckUpdates(AppState& app, Canvas& topC, Canvas& botC, bool quietIfUpToDate)
@@ -857,13 +924,8 @@ namespace
         }
         if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
 
-        app.otaBusy = true;
         std::string err;
-        bool ok = OtaUpdater::FetchManifest(
-            app.pkgs,
-            [&](const TransferProgress& prog) { return RenderTransferFrame(app, topC, botC, prog); },
-            err);
-        app.otaBusy = false;
+        bool ok = RunOtaJobOnWorker(app, -1, topC, botC, err);
 
         if (ok)
         {
@@ -897,13 +959,8 @@ namespace
         }
         if (app.server.IsRunning()) { app.server.Stop(); app.mdns.Stop(); }
 
-        app.otaBusy = true;
         std::string err;
-        bool ok = OtaUpdater::DownloadAndInstall(
-            app.pkgs[idx],
-            [&](const TransferProgress& prog) { return RenderTransferFrame(app, topC, botC, prog); },
-            err);
-        app.otaBusy = false;
+        bool ok = RunOtaJobOnWorker(app, idx, topC, botC, err);
 
         if (ok)
             ShowToast(app, "Installed " + app.pkgs[idx].name + "!", t.emerald);
@@ -933,13 +990,8 @@ namespace
         {
             if (!app.pkgs[i].hasUpdate) continue;
             app.gridSel = static_cast<int>(i);
-            app.otaBusy = true;
             std::string err;
-            bool ok = OtaUpdater::DownloadAndInstall(
-                app.pkgs[i],
-                [&](const TransferProgress& prog) { return RenderTransferFrame(app, topC, botC, prog); },
-                err);
-            app.otaBusy = false;
+            bool ok = RunOtaJobOnWorker(app, static_cast<int>(i), topC, botC, err);
             if (ok) ++okCount;
             else { lastErr = err; break; }
         }
@@ -1388,7 +1440,7 @@ int main(int argc, char** argv)
     Canvas topCanvas(gTopBackBuf);
     Canvas botCanvas(gBotBackBuf);
 
-    AppState app;
+    AppState& app = gApp;
     app.pkgs = DefaultPackages();
 
     // Instant splash before SD mount
@@ -1407,7 +1459,7 @@ int main(int argc, char** argv)
         SdStorage::SyncPackagesWithDisk(app.pkgs);
     }
 
-    OtaUpdater::GlobalInit();
+    // NOTE: curl_global_init() is called lazily AFTER Wi-Fi / lwIP is connected!
     app.wifi.StartConnect();
 
     while (app.running)
